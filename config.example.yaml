@@ -1,0 +1,26 @@
+# podtrans 配置示例 — 复制为 config.yaml 后修改
+asr_backend: whisper_local      # local faster-whisper; api backends are extension points
+asr_model: small                # tiny/base/small/medium (downloads on first use)
+asr_compute: int8
+asr_device: cpu
+asr_threads: 4
+translate_backend: deepseek     # LLM provider backend
+max_chunk_chars: 1200           # translation chunk size (source chars)
+glossary_path: glossary.yml     # optional term table: {term: {en: ..., es: ...}}
+tts_backend: edge               # edge-tts (free, no key)
+rate_cap: 1.30                  # max TTS speed-up when speech overflows its slot
+mp3_bitrate: 64k
+dur_min_ratio: 0.5              # QC: output audio length vs original
+dur_max_ratio: 2.0
+spotcheck_n: 2                  # LLM spot-check sample size
+agent_max_iter: 20
+out_dir: out
+langs:                          # target languages + voices (edge-tts voice names)
+  en:
+    voice: en-US-ChristopherNeural
+  es:
+    voice: es-ES-AlvaroNeural
+llm:
+  base_url: https://api.deepseek.com
+  model: deepseek-chat
+  temperature: 0.2

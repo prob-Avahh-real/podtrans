@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "podtrans"
+version = "0.1.0"
+description = "Agent that turns Chinese podcast audio into multi-language audio + subtitles (ASR -> LLM translate -> TTS -> timeline assembly)"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+    "faster-whisper>=1.2",
+    "av<15",  # faster-whisper needs av.open(metadata_errors=...); removed in av 15+
+    "edge-tts>=7.0",
+    "openai>=1.0",
+    "PyYAML>=6.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[project.scripts]
+podtrans = "podtrans.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+markers = [
+    "e2e: end-to-end tests that need network + ASR model download (skipped in CI)",
+]
