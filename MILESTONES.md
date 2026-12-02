@@ -18,7 +18,7 @@
 - [x] **术语表**:API CRUD + CLI `glossary list|set|del` + 配置示例入库(glossary.example.yml)
 - [x] 测试:新增窗口化/服务层单测(注入 fake runner),CI 安装 server extra;全量绿(57 collected,非 e2e 56 passed,e2e 默认 skip)
 
-## M3 Release(进行中 2026-12-02)
+## M3 Release(已完成 2026-12-02)
 验收标准(可机器/清单判定):
 - [x] **缓存(不重复计费)**:译文缓存(键=源文本+目标语言+术语表+模型,上下文不进键)与 TTS 缓存(键=文本+音色+速率)跨 run 复用;命中不调后端;step 输出 hits/misses 可观测;缓存目录可配置、可禁用 — 单测 test_cache.py(键稳定性/disabled)+ test_pipeline_cache.py(CountingBackend 二次 run 不再调后端)实测命中不重复计费
 - [x] **本地 TTS 后端**:Piper(本地 onnx 推理,无网络无密钥);`tts_backend: piper` + `piper_model_path` 配置;实测合成可解码且时长>0 — 真实 en_US-lessac-medium 模型实测:2.84s 文本合成 1.83s wall(实时率 1.55x),rate=1.3 加速生效;CLI `piper-voice` 一键下载模型;CI 无模型自动 skip
