@@ -87,6 +87,11 @@ class Config:
     # Agent loop
     agent_max_iter: int = 20
     llm: LLMConfig = field(default_factory=LLMConfig)
+    # Windowed processing (long audio)
+    window_sec: float = 600.0        # window length for long inputs
+    window_overlap_sec: float = 30.0  # overlap between consecutive windows
+    window_auto_min_sec: float = 1200.0  # auto-window inputs longer than this
+    window_force: bool = False       # window even short inputs (tests/CLI)
     # Output
     out_dir: str = "out"
 
@@ -114,6 +119,28 @@ class Config:
             raw = yaml.safe_load(f) or {}
         return raw
 
+    def save_glossary(self, data: dict[str, dict[str, str]]) -> None:
+        """Persist the whole glossary to glossary_path (create if needed)."""
+        if not self.glossary_path:
+            raise ValueError("glossary_path not set; set it in config.yaml first")
+        with open(self.glossary_path, "w", encoding="utf-8") as f:
+            yaml.safe_dump(data, f, allow_unicode=True, sort_keys=False)
+
+
+def default_glossary_text() -> str:
+    return (
+        "# 术语表示例 — 播客领域词，翻译时按目标语言查表\n"
+        "人工智能:\n"
+        "  en: AI\n"
+        "  es: IA\n"
+        "智能体:\n"
+        "  en: AI agent\n"
+        "  es: agente de IA\n"
+        "播客:\n"
+        "  en: podcast\n"
+        "  es: podcast\n"
+    )
+
 
 def load_config(path: str | None = None, langs: list[str] | None = None) -> Config:
     cfg = Config()
@@ -136,6 +163,10 @@ def load_config(path: str | None = None, langs: list[str] | None = None) -> Conf
         cfg.dur_max_ratio = data.get("dur_max_ratio", cfg.dur_max_ratio)
         cfg.spotcheck_n = data.get("spotcheck_n", cfg.spotcheck_n)
         cfg.agent_max_iter = data.get("agent_max_iter", cfg.agent_max_iter)
+        cfg.window_sec = data.get("window_sec", cfg.window_sec)
+        cfg.window_overlap_sec = data.get("window_overlap_sec", cfg.window_overlap_sec)
+        cfg.window_auto_min_sec = data.get("window_auto_min_sec", cfg.window_auto_min_sec)
+        cfg.window_force = data.get("window_force", cfg.window_force)
         cfg.out_dir = data.get("out_dir", cfg.out_dir)
         if "llm" in data:
             llm = data["llm"]
@@ -172,6 +203,9 @@ dur_min_ratio: 0.5              # QC: output audio length vs original
 dur_max_ratio: 2.0
 spotcheck_n: 2                  # LLM spot-check sample size
 agent_max_iter: 20
+window_sec: 600                  # long-audio window length (windowed batch processing)
+window_overlap_sec: 30           # overlap between consecutive windows (dedup region)
+window_auto_min_sec: 1200        # auto-window inputs longer than this
 out_dir: out
 langs:                          # target languages + voices (edge-tts voice names)
   en:

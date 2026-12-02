@@ -17,15 +17,25 @@ from podtrans.backends.base import BackendError
 from podtrans.config import Config, LangSpec
 from podtrans.core.align import compute_placements
 from podtrans.core.audio import (
+    AudioError,
     assemble_timeline,
+    concat_wavs,
+    cut_audio,
     encode_mp3,
+    make_silence_wav,
     probe_duration,
     to_wav,
 )
 from podtrans.core.chunks import chunk_segments, context_for
 from podtrans.core.models import Segment, StepResult, Transcript
-from podtrans.core.srt import SrtCue, write_srt
+from podtrans.core.srt import SrtCue, parse_srt, write_srt
 from podtrans.core.textnorm import normalize
+from podtrans.core.windows import (
+    Window,
+    keep_segment,
+    plan_windows,
+    renumber_segments,
+)
 
 
 @dataclass
@@ -48,8 +58,7 @@ class PipelineResult:
 
     def step(self, name: str, res: StepResult) -> StepResult:
         self.steps.append(res)
-        if not res.ok:
-            res.data["step"] = name
+        res.data["step"] = name
         return res
 
 
@@ -79,7 +88,9 @@ class Pipeline:
         try:
             tr = self.asr.transcribe(audio_path)
         except BackendError as e:
-            return StepResult.failure(e.reason), None
+            res = StepResult.failure(e.reason)
+            res.data["empty"] = e.empty
+            return res, None
         return StepResult.success(
             language=tr.language, duration=tr.duration, segments=len(tr.segments)
         ), tr
@@ -149,9 +160,15 @@ class Pipeline:
         durations: list[float],
         seg_wavs: list[str],
         lang_dir: Path,
+        total: float | None = None,
+        encode: bool = True,
+        tail_sec: float = 1.0,
     ) -> tuple[StepResult, LangArtifacts | None]:
         """Align to original timeline, re-synthesize overflow segments faster,
-        assemble final audio + SRT + transcript."""
+        assemble final audio + SRT + transcript.
+
+        total: timeline length (defaults to transcript.duration; windowed runs
+        pass the exact window length). encode=False keeps art.audio as WAV."""
         art = LangArtifacts(lang=spec.code)
         segments = transcript.segments
         try:
@@ -173,11 +190,31 @@ class Pipeline:
                         ), None
                     to_wav(str(mp3_path), seg_wavs[p.seg_idx], self.cfg.sample_rate)
                     p.dur = round(dur / p.rate, 3)
-            total = transcript.duration
+            total = transcript.duration if total is None else total
             wav_out = lang_dir / "full.wav"
             assemble_timeline(
-                placements, seg_wavs, total, str(wav_out), self.cfg.sample_rate
+                placements, seg_wavs, total, str(wav_out), self.cfg.sample_rate,
+                tail_sec=tail_sec,
             )
+            if not encode:
+                art.audio = str(wav_out)
+                art.segment_wavs = seg_wavs
+                art.placements = placements
+                art.srt = str(lang_dir / f"podcast.{spec.code}.srt")
+                write_srt(
+                    [
+                        SrtCue(
+                            start=round(p.start, 3),
+                            end=round(p.start + p.dur, 3),
+                            text=normalize(segments[p.seg_idx].translation, spec.code),
+                        )
+                        for p in placements
+                    ],
+                    art.srt,
+                )
+                art.transcript = str(lang_dir / f"transcript.{spec.code}.md")
+                self._write_transcript(art.transcript, transcript, spec)
+                return StepResult.success(wav=art.audio, srt=art.srt), art
             art.audio = encode_mp3(
                 str(wav_out),
                 str(lang_dir / f"podcast.{spec.code}.mp3"),
@@ -228,6 +265,19 @@ class Pipeline:
             return result
         result.source_duration = result.steps[-1].data["duration"]
 
+        if self.cfg.window_force or result.source_duration > self.cfg.window_auto_min_sec:
+            try:
+                wins = plan_windows(
+                    result.source_duration,
+                    self.cfg.window_sec,
+                    self.cfg.window_overlap_sec,
+                )
+            except ValueError as e:
+                result.ok, result.reason = False, f"window config invalid: {e}"
+                return result
+            if len(wins) > 1:
+                return self._run_windowed(audio_path, specs, result)
+
         res, transcript = self.transcribe(audio_path)
         result.step("transcribe", res)
         if not res.ok:
@@ -262,6 +312,190 @@ class Pipeline:
             assert artifacts is not None
             result.artifacts[spec.code] = artifacts
         return result
+
+    def _silence_window(self, wi: int, win: Window, specs, agg) -> str | None:
+        """Fill one silent window with exact-length silence per language.
+
+        Returns an error reason on failure, None on success."""
+        for spec in specs:
+            lang_dir = self.work_dir / f"w{wi}" / spec.code
+            lang_dir.mkdir(parents=True, exist_ok=True)
+            sil = lang_dir / "silence.wav"
+            try:
+                make_silence_wav(str(sil), win.keep_max, self.cfg.sample_rate)
+            except AudioError as e:
+                return f"window {wi} silence failed: {e.reason}"
+            agg[spec.code]["wavs"].append(str(sil))
+        return None
+
+    def _run_windowed(
+        self,
+        audio_path: str,
+        specs: list[LangSpec],
+        result: PipelineResult,
+    ) -> PipelineResult:
+        """Batch a long input window by window, then stitch artifacts back.
+
+        Segments belong to the window containing their start; segments in an
+        overlap tail are dropped (the next window covers them), so per-window
+        audio can be concatenated seamlessly at segment boundaries. Silent
+        windows contribute exact-length silence to keep the total duration.
+        """
+        wins = plan_windows(
+            result.source_duration, self.cfg.window_sec, self.cfg.window_overlap_sec
+        )
+        result.step(
+            "windowed",
+            StepResult.success(
+                windows=len(wins),
+                window_sec=self.cfg.window_sec,
+                overlap_sec=self.cfg.window_overlap_sec,
+            ),
+        )
+        agg = {
+            spec.code: {"wavs": [], "cues": [], "rows": []} for spec in specs
+        }
+        for wi, win in enumerate(wins):
+            win_wav = self.work_dir / f"win_{wi:03d}.wav"
+            try:
+                cut_audio(
+                    audio_path, str(win_wav), win.start, win.length, self.cfg.sample_rate
+                )
+            except AudioError as e:
+                result.ok, result.reason = False, f"window {wi} cut failed: {e.reason}"
+                return result
+            res, tr = self.transcribe(str(win_wav))
+            if not res.ok and res.data.get("empty"):
+                # silent window (e.g. trailing tail shorter than min speech):
+                # expected, not an error — timeline stays aligned via silence
+                result.step(
+                    f"transcribe:w{wi}",
+                    StepResult.success(segments=0, silent=True),
+                )
+                reason = self._silence_window(wi, win, specs, agg)
+                if reason:
+                    result.ok, result.reason = False, reason
+                    return result
+                continue
+            result.step(f"transcribe:w{wi}", res)
+            if not res.ok:
+                result.ok, result.reason = False, res.reason
+                return result
+            assert tr is not None
+            kept = [s for s in tr.segments if keep_segment(s, win)]
+            if not kept:
+                # window with no speech: silence placeholder keeps the
+                # concatenated timeline aligned to the source duration
+                reason = self._silence_window(wi, win, specs, agg)
+                if reason:
+                    result.ok, result.reason = False, reason
+                    return result
+                continue
+            tr.segments = renumber_segments(kept)
+            for spec in specs:
+                lang_dir = self.work_dir / f"w{wi}" / spec.code
+                res, translations = self.translate_lang(tr, spec)
+                result.step(f"translate:{spec.code}:w{wi}", res)
+                if not res.ok:
+                    result.ok, result.reason = False, res.reason
+                    return result
+                res = self.synthesize_lang(spec, tr.segments, lang_dir)
+                result.step(f"tts:{spec.code}:w{wi}", res[0])
+                if not res[0].ok:
+                    result.ok, result.reason = False, res[0].reason
+                    return result
+                durations, seg_wavs = res[1], res[2]
+                if durations is None or seg_wavs is None:
+                    result.ok, result.reason = False, res[0].reason
+                    return result
+                res, art = self.assemble_lang(
+                    spec, tr, durations, seg_wavs, lang_dir,
+                    total=win.keep_max, encode=False, tail_sec=0.0,
+                )
+                result.step(f"assemble:{spec.code}:w{wi}", res)
+                if not res.ok:
+                    result.ok, result.reason = False, res.reason
+                    return result
+                assert art is not None
+                agg[spec.code]["wavs"].append(art.audio)
+                try:
+                    cues = parse_srt(art.srt)
+                except Exception as e:
+                    result.ok, result.reason = False, (
+                        f"window {wi} srt parse failed: {e}"
+                    )
+                    return result
+                agg[spec.code]["cues"].extend(
+                    SrtCue(
+                        start=round(c.start + win.start, 3),
+                        end=round(c.end + win.start, 3),
+                        text=c.text,
+                    )
+                    for c in cues
+                )
+                agg[spec.code]["rows"].extend(
+                    (
+                        round(s.start + win.start, 1),
+                        round(s.end + win.start, 1),
+                        s.text,
+                        s.translation,
+                    )
+                    for s in tr.segments
+                )
+        # -- stitch per language -----------------------------------------
+        for spec in specs:
+            final_dir = self.work_dir / spec.code
+            final_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                full_wav = concat_wavs(
+                    agg[spec.code]["wavs"], str(final_dir / "full.wav"),
+                    self.cfg.sample_rate,
+                )
+                art = LangArtifacts(lang=spec.code)
+                art.audio = encode_mp3(
+                    full_wav,
+                    str(final_dir / f"podcast.{spec.code}.mp3"),
+                    self.cfg.mp3_bitrate,
+                )
+                cues = sorted(agg[spec.code]["cues"], key=lambda c: c.start)
+                art.srt = str(final_dir / f"podcast.{spec.code}.srt")
+                write_srt(cues, art.srt)
+                art.transcript = str(final_dir / f"transcript.{spec.code}.md")
+                self._write_transcript_rows(
+                    art.transcript, spec, result.source_duration,
+                    sorted(agg[spec.code]["rows"], key=lambda r: r[0]),
+                )
+                # verify_only counts placements; final cue count is the
+                # segment count of the stitched transcript
+                art.placements = [None] * len(cues)
+            except (AudioError, OSError) as e:
+                result.ok, result.reason = False, f"concat ({spec.code}): {e}"
+                return result
+            result.artifacts[spec.code] = art
+            result.step(f"assemble:{spec.code}", StepResult.success(cues=len(cues)))
+        return result
+
+    def _write_transcript_rows(
+        self,
+        path: str,
+        spec: LangSpec,
+        duration: float,
+        rows: list[tuple[float, float, str, str]],
+    ) -> None:
+        lines = [
+            f"# Transcript — {spec.name} ({spec.code})",
+            "",
+            f"duration: {duration:.1f}s (windowed)",
+            "",
+            "| # | time | original (zh) | translation |",
+            "|---|------|---------------|-------------|",
+        ]
+        for i, (start, end, text, translation) in enumerate(rows):
+            lines.append(
+                f"| {i} | {start:.1f}-{end:.1f}s | {text.replace('|', '\\|')} "
+                f"| {translation.replace('|', '\\|')} |"
+            )
+        Path(path).write_text("\n".join(lines), encoding="utf-8")
 
 
 def save_meta(result: PipelineResult, work_dir: str, input_path: str) -> str:

@@ -65,13 +65,17 @@ def assemble_timeline(
     total: float,
     out_wav: str,
     sample_rate: int = 24000,
+    tail_sec: float = 1.0,
 ) -> str:
-    """Place each segment WAV at its offset; silence everywhere else."""
+    """Place each segment WAV at its offset; silence everywhere else.
+
+    tail_sec: trailing silence appended to the timeline (single-pass runs
+    keep 1s; windowed runs pass 0 so concatenated windows stay exact)."""
     if len(placements) != len(seg_wavs):
         raise AudioError(
             f"placements ({len(placements)}) != segment files ({len(seg_wavs)})"
         )
-    n_frames = int(total * sample_rate) + sample_rate  # +1 s tail silence
+    n_frames = int((total + tail_sec) * sample_rate)
     out = wave.open(out_wav, "wb")
     out.setnchannels(1)
     outsampwidth = None
@@ -109,3 +113,47 @@ def make_silence_wav(path: str, seconds: float, sample_rate: int = 24000) -> str
         f"silence generation failed: {path}",
     )
     return path
+
+
+def cut_audio(
+    src: str, dst: str, start: float, length: float, sample_rate: int = 24000
+) -> str:
+    """Cut [start, start+length) from a long file to mono PCM WAV.
+
+    -ss before -i seeks fast (keyframe-ish) but re-encodes, so the cut is
+    sample-accurate at the requested timestamps.
+    """
+    _run_ffmpeg(
+        ["-ss", str(start), "-t", str(length), "-i", src,
+         "-ar", str(sample_rate), "-ac", "1", "-f", "wav", dst],
+        f"cut failed: {src}",
+    )
+    return dst
+
+
+def concat_wavs(wav_paths: list[str], out_wav: str, sample_rate: int = 24000) -> str:
+    """Concatenate same-format PCM WAVs (1ch/16-bit/sample_rate) back to back.
+
+    Pure-wave concatenation (no ffmpeg), since window outputs are always the
+    exact format we assemble ourselves."""
+    if not wav_paths:
+        raise AudioError("concat_wavs: no inputs")
+    out = wave.open(out_wav, "wb")
+    out.setnchannels(1)
+    out.setsampwidth(2)
+    out.setframerate(sample_rate)
+    for path in wav_paths:
+        with wave.open(path, "rb") as w:
+            if (
+                w.getframerate() != sample_rate
+                or w.getnchannels() != 1
+                or w.getsampwidth() != 2
+            ):
+                raise AudioError(
+                    f"concat: {path} is {w.getnchannels()}ch/"
+                    f"{w.getframerate()}Hz/{w.getsampwidth()}B; "
+                    f"expected 1ch/{sample_rate}Hz/2B"
+                )
+            out.writeframes(w.readframes(w.getnframes()))
+    out.close()
+    return out_wav

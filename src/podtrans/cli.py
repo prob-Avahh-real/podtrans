@@ -51,6 +51,10 @@ def _build_parser() -> argparse.ArgumentParser:
     common.add_argument("--out", help="output dir (default: ./out)")
     common.add_argument("--mode", choices=["agent", "pipe"], default=None,
                         help="run the LLM agent loop or the deterministic pipeline")
+    common.add_argument("--window-sec", type=float, default=None,
+                        help="force windowed processing with this window length (s)")
+    common.add_argument("--window-overlap", type=float, default=None,
+                        help="overlap between windows (s, default: 30)")
 
     p_pipe = sub.add_parser("pipe", parents=[common], help="deterministic pipeline")
     p_pipe.set_defaults(func=cmd_run)
@@ -75,6 +79,35 @@ def _build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--out", default="config.yaml")
     p_init.set_defaults(func=cmd_config_init)
 
+    p_serve = sub.add_parser("serve", help="start the HTTP API (podtrans[server])")
+    p_serve.add_argument("--config")
+    p_serve.add_argument("--host", default="127.0.0.1")
+    p_serve.add_argument("--port", type=int, default=8100)
+    p_serve.add_argument("--jobs-dir", default=".podtrans-jobs",
+                         help="job state + artifacts root (default: .podtrans-jobs)")
+    p_serve.set_defaults(func=cmd_serve)
+
+    p_gloss = sub.add_parser("glossary", help="manage the term glossary")
+    g_sub = p_gloss.add_subparsers(dest="gloss_action")
+    g_list = g_sub.add_parser("list", help="show the current glossary")
+    g_list.add_argument("--config")
+    g_list.set_defaults(func=cmd_glossary)
+    g_set = g_sub.add_parser("set", help="set TERM -> LANG translation")
+    g_set.add_argument("term")
+    g_set.add_argument("lang")
+    g_set.add_argument("translation")
+    g_set.add_argument("--config")
+    g_set.set_defaults(func=cmd_glossary)
+    g_del = g_sub.add_parser("del", help="remove a term, or one language of it")
+    g_del.add_argument("term")
+    g_del.add_argument("lang", nargs="?")
+    g_del.add_argument("--config")
+    g_del.set_defaults(func=cmd_glossary)
+    g_init = g_sub.add_parser("init", help="write a glossary template")
+    g_init.add_argument("--out", default="glossary.yaml")
+    g_init.add_argument("--config")
+    g_init.set_defaults(func=cmd_glossary)
+
     return parser
 
 
@@ -83,6 +116,11 @@ def _cfg_for(args) -> Config:
     cfg.with_langs(args.langs, voices=args.voices)
     if args.asr_model:
         cfg.asr_model = args.asr_model
+    if getattr(args, "window_sec", None):
+        cfg.window_sec = args.window_sec
+        cfg.window_force = True
+    if getattr(args, "window_overlap", None):
+        cfg.window_overlap_sec = args.window_overlap
     return cfg
 
 
@@ -225,6 +263,72 @@ def cmd_config_init(args) -> int:
         f.write(default_config_text())
     print(f"ok: wrote {args.out}")
     return 0
+
+
+def cmd_serve(args) -> int:
+    try:
+        from podtrans.server import run_server
+    except ImportError:
+        print(
+            "error: HTTP API needs extra deps: pip install 'podtrans[server]'",
+            file=sys.stderr,
+        )
+        return 1
+    cfg = load_config(args.config, langs=None)
+    print(f"podtrans API on http://{args.host}:{args.port} "
+          f"(jobs: {args.jobs_dir})")
+    run_server(cfg, host=args.host, port=args.port, jobs_root=args.jobs_dir)
+    return 0
+
+
+def cmd_glossary(args) -> int:
+    action = args.gloss_action
+    if action == "init":
+        from podtrans.config import default_glossary_text
+
+        with open(args.out, "w", encoding="utf-8") as f:
+            f.write(default_glossary_text())
+        print(f"ok: wrote {args.out}")
+        return 0
+    cfg = load_config(args.config, langs=None)
+    try:
+        data = cfg.glossary()
+    except OSError as e:
+        print(f"error: glossary read failed: {e}", file=sys.stderr)
+        return 2
+    if action == "list":
+        if not data:
+            print("(empty glossary)")
+            return 0
+        for term, langs in data.items():
+            print(f"{term}:")
+            for code, trans in langs.items():
+                print(f"  {code}: {trans}")
+        return 0
+    if action == "set":
+        data.setdefault(args.term, {})[args.lang] = args.translation
+        try:
+            cfg.save_glossary(data)
+        except ValueError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
+        print(f"ok: {args.term} -> {args.lang}: {args.translation}")
+        return 0
+    if action == "del":
+        if args.term not in data:
+            print(f"error: term not in glossary: {args.term}", file=sys.stderr)
+            return 1
+        if args.lang:
+            data[args.term].pop(args.lang, None)
+            if not data[args.term]:
+                del data[args.term]
+        else:
+            del data[args.term]
+        cfg.save_glossary(data)
+        print(f"ok: removed {args.term}" + (f" ({args.lang})" if args.lang else ""))
+        return 0
+    print(f"error: unknown action {action}", file=sys.stderr)
+    return 1
 
 
 def main(argv: list[str] | None = None) -> int:

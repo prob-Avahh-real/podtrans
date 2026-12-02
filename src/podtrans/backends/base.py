@@ -8,8 +8,9 @@ from podtrans.core.models import Segment, Transcript
 
 
 class BackendError(Exception):
-    def __init__(self, reason: str):
+    def __init__(self, reason: str, empty: bool = False):
         self.reason = reason
+        self.empty = empty  # no speech detected (window may be silence)
         super().__init__(reason)
 
 

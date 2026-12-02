@@ -47,7 +47,8 @@ class WhisperLocalBackend(AsrBackend):
             raise BackendError(f"whisper transcription failed: {e}") from e
         if not segments:
             raise BackendError(
-                f"whisper produced no segments for {audio_path} (reason: empty output)"
+                f"whisper produced no segments for {audio_path} (reason: empty output)",
+                empty=True,
             )
         return Transcript(
             language=info.language,

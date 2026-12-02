@@ -79,7 +79,7 @@ class FakeTranslate:
         pass
 
     def translate_batch(self, texts, target_lang, **kw):
-        return ["Hello, world.", "This is a podcast."]
+        return [f"EN: {t}" for t in texts]
 
 
 class FakeTts:
@@ -159,4 +159,40 @@ def test_brain_failure_degrades(tmp_path, monkeypatch):
     assert res.degraded
     assert "brain unavailable" in res.reason
     assert res.ok  # deterministic fallback still produced outputs
+    assert res.artifacts["en"]["audio"].endswith("podcast.en.mp3")
+
+
+def test_long_audio_degrades_to_windowed_pipeline(tmp_path, monkeypatch):
+    """Inputs beyond window_auto_min_sec skip the agent entirely and fall
+    back to the windowed deterministic pipeline, with an observable reason."""
+    class DeadBrain:
+        def __init__(self, cfg):
+            pass
+
+        def chat(self, messages, tools=None):
+            raise AssertionError("brain must not be called for long inputs")
+
+    monkeypatch.setattr(agent_loop, "Brain", DeadBrain)
+    import podtrans.agent.tools as tools_mod
+
+    monkeypatch.setattr(tools_mod.registry, "create_asr", lambda kind, cfg: FakeAsr(cfg))
+    monkeypatch.setattr(
+        tools_mod.registry, "create_translate", lambda kind, cfg: FakeTranslate(cfg)
+    )
+    monkeypatch.setattr(tools_mod.registry, "create_tts", lambda kind, cfg: FakeTts(cfg))
+    cfg = Config()
+    cfg.with_langs(["en"])
+    cfg.window_auto_min_sec = 5.0   # below the 6s input -> must degrade
+    cfg.window_sec = 3.0
+    cfg.window_overlap_sec = 0.5
+    audio = str(tmp_path / "audio.mp3")
+    subprocess.run(
+        ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i",
+         "anullsrc=r=24000:cl=mono", "-t", "6.0", "-f", "mp3", audio],
+        check=True,
+    )
+    res = agent_loop.run_agent(cfg, audio, cfg.langs, str(tmp_path))
+    assert res.degraded
+    assert "window_auto_min_sec" in res.reason
+    assert res.ok
     assert res.artifacts["en"]["audio"].endswith("podcast.en.mp3")

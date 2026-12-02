@@ -17,6 +17,7 @@ from podtrans.agent.tools import (
     filter_arguments,
 )
 from podtrans.config import Config, LangSpec
+from podtrans.core.audio import AudioError, probe_duration
 
 
 @dataclass
@@ -33,6 +34,22 @@ class AgentResult:
 def run_agent(
     cfg: Config, audio_path: str, specs: list[LangSpec], work_dir: str
 ) -> AgentResult:
+    # Long inputs go straight to the windowed deterministic pipeline: the
+    # agent's single-pass transcript cannot hold a 1h+ podcast, and pretending
+    # otherwise would fail late. Degraded is observable, never disguised.
+    try:
+        dur = probe_duration(audio_path)
+    except AudioError as e:
+        return _degraded_pipeline(
+            cfg, audio_path, specs, work_dir, f"probe failed ({e.reason})"
+        )
+    if dur > cfg.window_auto_min_sec:
+        return _degraded_pipeline(
+            cfg, audio_path, specs, work_dir,
+            f"input {dur:.0f}s exceeds window_auto_min_sec="
+            f"{cfg.window_auto_min_sec:.0f}s: agent skipped, windowed pipeline used",
+        )
+
     session = ToolSession(cfg, audio_path, specs, work_dir)
     system = build_system_prompt(specs, audio_path)
     messages: list[dict] = [

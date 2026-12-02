@@ -16,6 +16,6 @@ jobs:
       - name: Install system deps
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - name: Install package
-        run: pip install -e ".[dev]"
+        run: pip install -e ".[dev,server]"
       - name: Unit tests (no network)
         run: pytest tests/ -m "not e2e" -q
