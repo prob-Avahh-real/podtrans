@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -27,7 +28,14 @@ from podtrans.core.audio import (
     to_wav,
 )
 from podtrans.core.chunks import chunk_segments, context_for
+from podtrans.core.cache import (
+    Cache,
+    default_cache_root,
+    make_translate_key,
+    make_tts_key,
+)
 from podtrans.core.models import Segment, StepResult, Transcript
+from podtrans.core.separate import mix_with_accompaniment, separate_demucs
 from podtrans.core.srt import SrtCue, parse_srt, write_srt
 from podtrans.core.textnorm import normalize
 from podtrans.core.windows import (
@@ -73,6 +81,11 @@ class Pipeline:
         self.asr = registry.create_asr(cfg.asr_backend, cfg)
         self.translate = registry.create_translate(cfg.translate_backend, cfg)
         self.tts = registry.create_tts(cfg.tts_backend, cfg)
+        cache_root: Path | None = None
+        if cfg.cache_enabled:
+            cache_root = Path(cfg.cache_dir) if cfg.cache_dir else default_cache_root()
+        self.t_cache = Cache(cache_root, "translate")
+        self.a_cache = Cache(cache_root, "tts")
 
     # -- steps -----------------------------------------------------------
     def inspect(self, audio_path: str) -> StepResult:
@@ -107,24 +120,39 @@ class Pipeline:
         try:
             chunks = chunk_segments(transcript.segments, self.cfg.max_chunk_chars)
             translated: list[str] = []
+            model = self.cfg.llm.model
             for ci, chunk in enumerate(chunks):
                 before, after = context_for(chunks, ci)
                 texts = [s.text for s in chunk]
-                out = self.translate.translate_batch(
-                    texts,
-                    target_lang=spec.code,
-                    context_before=before,
-                    context_after=after,
-                    glossary=glossary,
-                )
-                if len(out) != len(texts):
-                    return StepResult.failure(
-                        f"translate returned {len(out)} for {len(texts)} segments"
-                    ), None
-                translated.extend(out)
+                keys = [make_translate_key(t, spec.code, glossary, model) for t in texts]
+                cached: list[str | None] = [self.t_cache.get_text(k) for k in keys]
+                missing_idx = [i for i, c in enumerate(cached) if c is None]
+                if missing_idx:
+                    out = self.translate.translate_batch(
+                        [texts[i] for i in missing_idx],
+                        target_lang=spec.code,
+                        context_before=before,
+                        context_after=after,
+                        glossary=glossary,
+                    )
+                    if len(out) != len(missing_idx):
+                        return StepResult.failure(
+                            f"translate returned {len(out)} for "
+                            f"{len(missing_idx)} segments"
+                        ), None
+                    for j, i in enumerate(missing_idx):
+                        if not isinstance(out[j], str):
+                            return StepResult.failure(
+                                f"translate returned non-text for segment {i}"
+                            ), None
+                        self.t_cache.put_text(keys[i], out[j])
+                        cached[i] = out[j]
+                translated.extend(c for c in cached if c is not None)
             for seg, t in zip(transcript.segments, translated):
                 seg.translation = t
-            return StepResult.success(chunks=len(chunks)), translated
+            return StepResult.success(
+                chunks=len(chunks), **self.t_cache.stats()
+            ), translated
         except BackendError as e:
             return StepResult.failure(e.reason), None
 
@@ -139,6 +167,14 @@ class Pipeline:
             text = normalize(seg.translation, spec.code)
             mp3_path = lang_dir / f"seg_{i:04d}.mp3"
             wav_path = lang_dir / f"seg_{i:04d}.wav"
+            key = make_tts_key(text, spec.voice, 1.0)
+            hit = self.a_cache.get_audio(key)
+            if hit is not None:
+                cached_wav, dur = hit
+                shutil.copyfile(cached_wav, wav_path)
+                durations.append(dur)
+                seg_wavs.append(str(wav_path))
+                continue
             try:
                 dur = self.tts.synthesize(text, spec.voice, 1.0, str(mp3_path))
             except BackendError as e:
@@ -149,9 +185,12 @@ class Pipeline:
                 to_wav(str(mp3_path), str(wav_path), self.cfg.sample_rate)
             except Exception as e:
                 return StepResult.failure(f"decode failed on segment {i}: {e}"), None, None
+            self.a_cache.put_audio(key, str(wav_path), dur)
             durations.append(dur)
             seg_wavs.append(str(wav_path))
-        return StepResult.success(segments=len(segments)), durations, seg_wavs
+        return StepResult.success(
+            segments=len(segments), **self.a_cache.stats()
+        ), durations, seg_wavs
 
     def assemble_lang(
         self,
@@ -163,12 +202,15 @@ class Pipeline:
         total: float | None = None,
         encode: bool = True,
         tail_sec: float = 1.0,
+        accomp: str = "",
     ) -> tuple[StepResult, LangArtifacts | None]:
         """Align to original timeline, re-synthesize overflow segments faster,
         assemble final audio + SRT + transcript.
 
         total: timeline length (defaults to transcript.duration; windowed runs
-        pass the exact window length). encode=False keeps art.audio as WAV."""
+        pass the exact window length). encode=False keeps art.audio as WAV.
+        accomp: original accompaniment WAV to mix under the translated speech
+        (source separation mode only; empty = no mix)."""
         art = LangArtifacts(lang=spec.code)
         segments = transcript.segments
         try:
@@ -181,6 +223,13 @@ class Pipeline:
                     seg = segments[p.seg_idx]
                     text = normalize(seg.translation, spec.code)
                     mp3_path = lang_dir / f"seg_{p.seg_idx:04d}.mp3"
+                    key = make_tts_key(text, spec.voice, p.rate)
+                    hit = self.a_cache.get_audio(key)
+                    if hit is not None:
+                        cached_wav, dur = hit
+                        shutil.copyfile(cached_wav, seg_wavs[p.seg_idx])
+                        p.dur = round(dur / p.rate, 3)
+                        continue
                     try:
                         dur = self.tts.synthesize(text, spec.voice, p.rate, str(mp3_path))
                     except BackendError as e:
@@ -189,6 +238,7 @@ class Pipeline:
                             f"rate {p.rate}): {e.reason}"
                         ), None
                     to_wav(str(mp3_path), seg_wavs[p.seg_idx], self.cfg.sample_rate)
+                    self.a_cache.put_audio(key, seg_wavs[p.seg_idx], dur)
                     p.dur = round(dur / p.rate, 3)
             total = transcript.duration if total is None else total
             wav_out = lang_dir / "full.wav"
@@ -196,6 +246,13 @@ class Pipeline:
                 placements, seg_wavs, total, str(wav_out), self.cfg.sample_rate,
                 tail_sec=tail_sec,
             )
+            if accomp:
+                mixed = lang_dir / "full_mixed.wav"
+                mix_with_accompaniment(
+                    str(wav_out), accomp, str(mixed),
+                    self.cfg.sample_rate, self.cfg.accompaniment_gain,
+                )
+                wav_out = mixed
             if not encode:
                 art.audio = str(wav_out)
                 art.segment_wavs = seg_wavs
@@ -257,6 +314,33 @@ class Pipeline:
         Path(path).write_text("\n".join(lines), encoding="utf-8")
 
     # -- orchestration ----------------------------------------------------
+    def _maybe_separate(
+        self, audio_path: str, result: PipelineResult
+    ) -> tuple[str, str]:
+        """cfg.separate: demucs split before ASR.
+
+        ASR then runs on the vocal stem (cleaner transcription) and the
+        accompaniment is returned for re-mixing. A failed separation is an
+        explicit failed step — the pipeline never silently degrades to the
+        unmixed path."""
+        if not self.cfg.separate:
+            return audio_path, ""
+        sep = separate_demucs(
+            audio_path,
+            str(self.work_dir / "separation"),
+            self.cfg.demucs_model,
+            self.cfg.demucs_device,
+        )
+        if not sep.ok:
+            result.step("separate", StepResult.failure(sep.reason))
+            result.ok, result.reason = False, sep.reason
+            return audio_path, ""
+        result.step(
+            "separate",
+            StepResult.success(vocals=sep.vocals, accomp=sep.accomp),
+        )
+        return sep.vocals, sep.accomp
+
     def run(self, audio_path: str, specs: list[LangSpec]) -> PipelineResult:
         result = PipelineResult(ok=True)
         result.step("inspect", self.inspect(audio_path))
@@ -278,7 +362,11 @@ class Pipeline:
             if len(wins) > 1:
                 return self._run_windowed(audio_path, specs, result)
 
-        res, transcript = self.transcribe(audio_path)
+        asr_src, accomp = self._maybe_separate(audio_path, result)
+        if not result.ok:
+            return result
+
+        res, transcript = self.transcribe(asr_src)
         result.step("transcribe", res)
         if not res.ok:
             result.ok, result.reason = False, res.reason
@@ -303,7 +391,7 @@ class Pipeline:
                 result.ok, result.reason = False, res[0].reason
                 return result
             res, artifacts = self.assemble_lang(
-                spec, transcript, durations, seg_wavs, lang_dir
+                spec, transcript, durations, seg_wavs, lang_dir, accomp=accomp,
             )
             result.step(f"assemble:{spec.code}", res)
             if not res.ok:
@@ -313,11 +401,19 @@ class Pipeline:
             result.artifacts[spec.code] = artifacts
         return result
 
-    def _silence_window(self, wi: int, win: Window, specs, agg) -> str | None:
+    def _silence_window(
+        self, wi: int, win: Window, specs, agg, accomp_path: str = ""
+    ) -> str | None:
         """Fill one silent window with exact-length silence per language.
 
-        Returns an error reason on failure, None on success."""
+        In separation mode the original accompaniment already carries the
+        window's audio, so it is appended directly (music keeps playing
+        through speech-free windows). Returns an error reason on failure,
+        None on success."""
         for spec in specs:
+            if accomp_path:
+                agg[spec.code]["wavs"].append(accomp_path)
+                continue
             lang_dir = self.work_dir / f"w{wi}" / spec.code
             lang_dir.mkdir(parents=True, exist_ok=True)
             sil = lang_dir / "silence.wav"
@@ -355,15 +451,31 @@ class Pipeline:
         agg = {
             spec.code: {"wavs": [], "cues": [], "rows": []} for spec in specs
         }
+        asr_src, accomp = self._maybe_separate(audio_path, result)
+        if not result.ok:
+            return result
         for wi, win in enumerate(wins):
             win_wav = self.work_dir / f"win_{wi:03d}.wav"
             try:
                 cut_audio(
-                    audio_path, str(win_wav), win.start, win.length, self.cfg.sample_rate
+                    asr_src, str(win_wav), win.start, win.length, self.cfg.sample_rate
                 )
             except AudioError as e:
                 result.ok, result.reason = False, f"window {wi} cut failed: {e.reason}"
                 return result
+            win_accomp = ""
+            if accomp:
+                win_accomp = str(self.work_dir / f"win_{wi:03d}_accomp.wav")
+                try:
+                    cut_audio(
+                        accomp, win_accomp, win.start, win.length,
+                        self.cfg.sample_rate,
+                    )
+                except AudioError as e:
+                    result.ok, result.reason = False, (
+                        f"window {wi} accompaniment cut failed: {e.reason}"
+                    )
+                    return result
             res, tr = self.transcribe(str(win_wav))
             if not res.ok and res.data.get("empty"):
                 # silent window (e.g. trailing tail shorter than min speech):
@@ -372,7 +484,7 @@ class Pipeline:
                     f"transcribe:w{wi}",
                     StepResult.success(segments=0, silent=True),
                 )
-                reason = self._silence_window(wi, win, specs, agg)
+                reason = self._silence_window(wi, win, specs, agg, win_accomp)
                 if reason:
                     result.ok, result.reason = False, reason
                     return result
@@ -386,7 +498,7 @@ class Pipeline:
             if not kept:
                 # window with no speech: silence placeholder keeps the
                 # concatenated timeline aligned to the source duration
-                reason = self._silence_window(wi, win, specs, agg)
+                reason = self._silence_window(wi, win, specs, agg, win_accomp)
                 if reason:
                     result.ok, result.reason = False, reason
                     return result
@@ -411,6 +523,7 @@ class Pipeline:
                 res, art = self.assemble_lang(
                     spec, tr, durations, seg_wavs, lang_dir,
                     total=win.keep_max, encode=False, tail_sec=0.0,
+                    accomp=win_accomp,
                 )
                 result.step(f"assemble:{spec.code}:w{wi}", res)
                 if not res.ok:

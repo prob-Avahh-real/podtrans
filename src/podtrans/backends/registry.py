@@ -17,12 +17,16 @@ def _register() -> None:
     if ASR_REGISTRY:
         return
     from podtrans.backends.asr_whisper import WhisperLocalBackend
+    from podtrans.backends.asr_openai import OpenAIAsrBackend
     from podtrans.backends.translate_deepseek import DeepseekBackend
     from podtrans.backends.tts_edge import EdgeTtsBackend
+    from podtrans.backends.tts_piper import PiperTtsBackend
 
     ASR_REGISTRY["whisper_local"] = WhisperLocalBackend
+    ASR_REGISTRY["openai"] = OpenAIAsrBackend
     TRANSLATE_REGISTRY["deepseek"] = DeepseekBackend
     TTS_REGISTRY["edge"] = EdgeTtsBackend
+    TTS_REGISTRY["piper"] = PiperTtsBackend
 
 
 def create_asr(kind: str, cfg) -> AsrBackend:

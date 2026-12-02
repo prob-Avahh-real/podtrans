@@ -20,6 +20,8 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=7"]
 server = ["fastapi>=0.110", "uvicorn>=0.29", "httpx>=0.27", "python-multipart>=0.0.9"]
+piper = ["piper-tts>=1.2"]
+separate = ["demucs>=4.1", "torchaudio>=2.11", "torchcodec>=0.7"]
 
 [project.scripts]
 podtrans = "podtrans.cli:main"

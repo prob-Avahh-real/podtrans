@@ -35,6 +35,55 @@ export DEEPSEEK_API_KEY=...   # 或 config.yaml 里配 llm.api_key
 
 可选 `--asr-model tiny|base|small|medium`(默认 small)、`--asr-device cpu|mps`。
 
+### 缓存(M3):跨 run 复用、不重复计费
+
+译文缓存与 TTS 缓存默认开启,键不含上下文(只含源文本+目标语言+术语表+模型 / 文本+音色+速率),跨 run、跨 `--out` 目录复用;命中时不调用后端(不再重复计费),每次 run 在步骤输出里带 `hits/misses` 可观测。
+
+```bash
+.venv/bin/python -m podtrans pipe in.mp3 --langs en,es --out run1
+.venv/bin/python -m podtrans pipe in.mp3 --langs en,es --out run2   # 全部命中,不再计费
+```
+
+缓存根目录可配置(`cache_dir`,默认 OS 缓存目录),可整体禁用(`cache_enabled: false`,不读不写)。
+
+### 本地 TTS:Piper(离线、无密钥)
+
+不联网的本地神经 TTS,适合敏感内容或断网环境:
+
+```bash
+.venv/bin/python -m pip install -e ".[piper]"
+.venv/bin/python -m podtrans piper-voice en_US-lessac-medium --proxy http://127.0.0.1:7897  # 下载模型
+# config.yaml:
+#   tts_backend: piper
+#   piper_model_path: ~/.local/share/podtrans/models/en_US-lessac-medium.onnx
+```
+
+`piper-voice` 从 `rhasspy/piper-voices` 按 `{lang}_{region}-{speaker}-{quality}` 下载 `.onnx` 模型,默认存 `~/.local/share/podtrans/models`;音色由本地模型决定(edge 风格 `voice` 名被忽略),`rate` 通过 `length_scale=1/rate` 实现。
+
+### OpenAI 兼容 ASR(任意兼容端点)
+
+```yaml
+# config.yaml:
+asr_backend: openai
+asr_openai_base_url: https://api.deepseek.com   # 留空回退 llm.base_url
+asr_openai_model: deepseek-chat                  # 留空回退 asr_model
+```
+
+调用标准 `POST /audio/transcriptions`(`verbose_json` 分段),OpenAI/Groq/DeepSeek 及自建 vLLM 等兼容服务均可;每段单独请求,段级失败不拖垮整次 run。
+
+### 说话人分离 / 音乐保留(Demucs,可选重依赖)
+
+```bash
+.venv/bin/python -m pip install -e ".[separate]"   # demucs + torchaudio + torchcodec
+# config.yaml:
+#   separate: true          # 人声轨进 ASR,原伴奏保留
+#   demucs_model: htdemucs  # htdemucs | htdemucs_ft | mdx_extra
+#   demucs_device: cpu      # cpu | mps
+#   accompaniment_gain: 0.4 # 合成语音下回混伴奏的音量(0=纯语音)
+```
+
+开启后:人声轨(去除背景音乐/噪声)送 ASR,翻译合成后把原始伴奏按 0.4 倍音量回混到语段下方,无语音窗口保留伴奏,最终音频与源等长。分离失败是**显式 run 失败**(reason 说明),不静默降级到未分离路径;依赖未装同样明确报错。
+
 ### 长音频窗口化
 
 > `window_auto_min_sec`(默认 1200s)的音频自动开窗批处理:相邻窗口重叠(默认 30s),段级去重,合成时长精确等于源长;无语音窗口自动用等长静音占位,不失败。可显式强制:
@@ -100,6 +149,7 @@ out/
 
 ```bash
 .venv/bin/python -m pytest tests/ -m "not e2e" -q   # 单测(ffmpeg fake 后端,无网络)
+.venv/bin/python -m pip install -e ".[separate]"     # 可选:解锁真实 demucs 分离测试(未装自动 skip)
 DEEPSEEK_API_KEY=... .venv/bin/python -m pytest tests/test_e2e.py -m e2e -s   # 全链路(真实 whisper+DeepSeek+edge-tts)
 ```
 

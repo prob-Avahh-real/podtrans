@@ -66,11 +66,14 @@ class LLMConfig:
 @dataclass
 class Config:
     # ASR
-    asr_backend: str = "whisper_local"
+    asr_backend: str = "whisper_local"   # whisper_local | openai
     asr_model: str = "small"
     asr_compute: str = "int8"
     asr_device: str = "cpu"
     asr_threads: int = 4
+    # OpenAI-compatible ASR (asr_backend: openai)
+    asr_openai_base_url: str = ""        # "" -> llm.base_url
+    asr_openai_model: str = ""           # "" -> asr_model
     # Translation
     translate_backend: str = "deepseek"
     max_chunk_chars: int = 1200
@@ -80,6 +83,16 @@ class Config:
     rate_cap: float = 1.30          # max speed-up factor for overflowing segments
     sample_rate: int = 24000
     mp3_bitrate: str = "64k"
+    # Caching (cross-run reuse; see core/cache.py for key design)
+    cache_enabled: bool = True      # False disables both caches
+    cache_dir: str = ""             # "" -> OS default (~/Library/Caches/podtrans)
+    # Local TTS (piper)
+    piper_model_path: str = ""      # path to a piper .onnx voice model
+    # Source separation (demucs; optional)
+    separate: bool = False          # split vocals for ASR + keep accompaniment
+    demucs_model: str = "htdemucs"
+    demucs_device: str = "cpu"
+    accompaniment_gain: float = 0.4  # background music level in the mix
     # QC
     dur_min_ratio: float = 0.5      # audio shorter than this vs original -> fail
     dur_max_ratio: float = 2.0      # audio longer than this vs original -> fail
@@ -152,6 +165,8 @@ def load_config(path: str | None = None, langs: list[str] | None = None) -> Conf
         cfg.asr_compute = data.get("asr_compute", cfg.asr_compute)
         cfg.asr_device = data.get("asr_device", cfg.asr_device)
         cfg.asr_threads = data.get("asr_threads", cfg.asr_threads)
+        cfg.asr_openai_base_url = data.get("asr_openai_base_url", cfg.asr_openai_base_url)
+        cfg.asr_openai_model = data.get("asr_openai_model", cfg.asr_openai_model)
         cfg.translate_backend = data.get("translate_backend", cfg.translate_backend)
         cfg.max_chunk_chars = data.get("max_chunk_chars", cfg.max_chunk_chars)
         cfg.glossary_path = data.get("glossary_path", cfg.glossary_path)
@@ -167,6 +182,13 @@ def load_config(path: str | None = None, langs: list[str] | None = None) -> Conf
         cfg.window_overlap_sec = data.get("window_overlap_sec", cfg.window_overlap_sec)
         cfg.window_auto_min_sec = data.get("window_auto_min_sec", cfg.window_auto_min_sec)
         cfg.window_force = data.get("window_force", cfg.window_force)
+        cfg.cache_enabled = data.get("cache_enabled", cfg.cache_enabled)
+        cfg.cache_dir = data.get("cache_dir", cfg.cache_dir)
+        cfg.piper_model_path = data.get("piper_model_path", cfg.piper_model_path)
+        cfg.separate = data.get("separate", cfg.separate)
+        cfg.demucs_model = data.get("demucs_model", cfg.demucs_model)
+        cfg.demucs_device = data.get("demucs_device", cfg.demucs_device)
+        cfg.accompaniment_gain = data.get("accompaniment_gain", cfg.accompaniment_gain)
         cfg.out_dir = data.get("out_dir", cfg.out_dir)
         if "llm" in data:
             llm = data["llm"]
@@ -188,16 +210,21 @@ def load_config(path: str | None = None, langs: list[str] | None = None) -> Conf
 
 def default_config_text() -> str:
     return """# podtrans configuration — all fields optional (defaults shown)
-asr_backend: whisper_local      # local faster-whisper; api backends are extension points
+asr_backend: whisper_local      # whisper_local | openai (OpenAI-compatible API)
 asr_model: small                # tiny/base/small/medium (downloads on first use)
 asr_compute: int8
 asr_device: cpu
 asr_threads: 4
+# asr_backend: openai
+# asr_openai_base_url: https://your-endpoint/v1   # "" -> llm.base_url
+# asr_openai_model: whisper-1                     # "" -> asr_model
 translate_backend: deepseek     # LLM provider backend
 max_chunk_chars: 1200           # translation chunk size (source chars)
 glossary_path: glossary.yml     # optional term table: {term: {en: ..., es: ...}}
-tts_backend: edge               # edge-tts (free, no key)
+tts_backend: edge               # edge | piper (local onnx, piper_model_path)
 rate_cap: 1.30                  # max TTS speed-up when speech overflows its slot
+# separate: true                # demucs: ASR on vocals + keep music under translation
+# accompaniment_gain: 0.4       # background music level in the mix
 mp3_bitrate: 64k
 dur_min_ratio: 0.5              # QC: output audio length vs original
 dur_max_ratio: 2.0

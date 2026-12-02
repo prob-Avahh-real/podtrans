@@ -70,7 +70,7 @@ def audio12(tmp_path):
 
 
 def test_windowed_run_stitches_continuously(tmp_path, fakes, audio12):
-    cfg = Config()
+    cfg = Config(cache_enabled=False)
     cfg.with_langs(["en"])
     cfg.window_sec = 5.0
     cfg.window_overlap_sec = 1.0
@@ -101,7 +101,7 @@ def test_windowed_run_stitches_continuously(tmp_path, fakes, audio12):
 
 
 def test_windowed_two_langs(tmp_path, fakes, audio12):
-    cfg = Config()
+    cfg = Config(cache_enabled=False)
     cfg.with_langs(["en", "es"])
     cfg.window_sec = 5.0
     cfg.window_overlap_sec = 1.0
@@ -117,7 +117,7 @@ def test_windowed_two_langs(tmp_path, fakes, audio12):
 
 
 def test_short_input_not_windowed(tmp_path, fakes, audio12):
-    cfg = Config()
+    cfg = Config(cache_enabled=False)
     cfg.with_langs(["en"])
     # auto threshold way above the 12s input -> plain single-pass path
     cfg.window_auto_min_sec = 3600.0
@@ -141,7 +141,7 @@ def test_silent_window_placeholder(tmp_path, fakes, audio12, monkeypatch):
     import podtrans.backends.registry as registry
 
     monkeypatch.setattr(registry, "create_asr", lambda kind, cfg: FakeEmptyTailAsr())
-    cfg = Config()
+    cfg = Config(cache_enabled=False)
     cfg.with_langs(["en"])
     cfg.window_sec = 5.0
     cfg.window_overlap_sec = 1.0
@@ -156,7 +156,7 @@ def test_silent_window_placeholder(tmp_path, fakes, audio12, monkeypatch):
 
 
 def test_bad_window_params_fail_observably(tmp_path, fakes, audio12):
-    cfg = Config()
+    cfg = Config(cache_enabled=False)
     cfg.with_langs(["en"])
     cfg.window_sec = 0.0  # invalid
     cfg.window_force = True

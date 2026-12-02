@@ -10,6 +10,7 @@ import json
 import os
 import sys
 import tempfile
+from pathlib import Path
 
 from podtrans import __version__
 from podtrans.config import Config, load_config
@@ -86,6 +87,21 @@ def _build_parser() -> argparse.ArgumentParser:
     p_serve.add_argument("--jobs-dir", default=".podtrans-jobs",
                          help="job state + artifacts root (default: .podtrans-jobs)")
     p_serve.set_defaults(func=cmd_serve)
+
+    p_pv = sub.add_parser(
+        "piper-voice",
+        help="download a piper voice (.onnx+.json) for tts_backend=piper",
+    )
+    p_pv.add_argument(
+        "voice", help="voice name, e.g. en_US-lessac-medium "
+        "(list: huggingface.co/rhasspy/piper-voices)"
+    )
+    p_pv.add_argument("--models-dir", default=None,
+                      help="where to save (default: ~/.local/share/podtrans/models)")
+    p_pv.add_argument("--proxy", default=None,
+                      help="http proxy, e.g. http://127.0.0.1:7897 "
+                      "(default: $https_proxy/$http_proxy if set)")
+    p_pv.set_defaults(func=cmd_piper_voice)
 
     p_gloss = sub.add_parser("glossary", help="manage the term glossary")
     g_sub = p_gloss.add_subparsers(dest="gloss_action")
@@ -262,6 +278,59 @@ def cmd_config_init(args) -> int:
     with open(args.out, "w", encoding="utf-8") as f:
         f.write(default_config_text())
     print(f"ok: wrote {args.out}")
+    return 0
+
+
+def cmd_piper_voice(args) -> int:
+    """Download a piper voice (onnx + config json) from HuggingFace."""
+    import shutil
+    import urllib.request
+
+    name = args.voice.strip()
+    # name pattern: {lang}_{region}-{speaker}-{quality} -> repo path
+    try:
+        lang, rest = name.split("_", 1)
+        region, speaker, quality = rest.split("-", 2)
+        rel = f"{lang}/{lang}_{region}/{speaker}/{quality}/{name}"
+    except ValueError:
+        print(
+            f"error: cannot parse voice name '{name}'; expected e.g. "
+            "en_US-lessac-medium", file=sys.stderr,
+        )
+        return 1
+    models_dir = Path(args.models_dir) if args.models_dir else (
+        Path.home() / ".local" / "share" / "podtrans" / "models"
+    )
+    models_dir.mkdir(parents=True, exist_ok=True)
+    proxy = args.proxy or os.environ.get("https_proxy") or os.environ.get("http_proxy")
+    opener = urllib.request.build_opener()
+    if proxy:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler(
+            {"http": proxy, "https": proxy}
+        ))
+    base = f"https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/{rel}"
+    for suffix in (".onnx", ".onnx.json"):
+        url = base + suffix
+        dst = models_dir / f"{name}{suffix}"
+        if dst.exists() and dst.stat().st_size > 0:
+            print(f"skip (exists): {dst}")
+            continue
+        print(f"downloading {url}")
+        try:
+            with opener.open(url, timeout=300) as r, open(dst, "wb") as f:
+                shutil.copyfileobj(r, f)
+        except Exception as e:
+            dst.unlink(missing_ok=True)
+            hint = (
+                " (direct connection failed; retry with "
+                "--proxy http://127.0.0.1:7897)"
+                if not proxy else ""
+            )
+            print(f"error: download failed: {e}{hint}", file=sys.stderr)
+            return 2
+        print(f"ok: {dst} ({dst.stat().st_size} bytes)")
+    onnx = models_dir / f"{name}.onnx"
+    print(f"\nset in config.yaml:\n  tts_backend: piper\n  piper_model_path: {onnx}")
     return 0
 
 
