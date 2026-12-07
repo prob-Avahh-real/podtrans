@@ -16,8 +16,8 @@ TTS_REGISTRY: dict[str, type] = {}
 def _register() -> None:
     if ASR_REGISTRY:
         return
-    from podtrans.backends.asr_whisper import WhisperLocalBackend
     from podtrans.backends.asr_openai import OpenAIAsrBackend
+    from podtrans.backends.asr_whisper import WhisperLocalBackend
     from podtrans.backends.translate_deepseek import DeepseekBackend
     from podtrans.backends.tts_edge import EdgeTtsBackend
     from podtrans.backends.tts_piper import PiperTtsBackend

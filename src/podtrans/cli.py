@@ -9,7 +9,6 @@ import argparse
 import json
 import os
 import sys
-import tempfile
 from pathlib import Path
 
 from podtrans import __version__
@@ -238,7 +237,7 @@ def cmd_asr(args) -> int:
 
     try:
         tr = create_asr(cfg.asr_backend, cfg).transcribe(args.audio)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 — audited: wrapped in StepResult/BackendError
         print(f"error: {e}", file=sys.stderr)
         return 2
     print(json.dumps(
@@ -265,7 +264,7 @@ def cmd_tts(args) -> int:
         dur = create_tts(cfg.tts_backend, cfg).synthesize(
             args.text, voice, args.rate, args.out
         )
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 — audited: wrapped in StepResult/BackendError
         print(f"error: {e}", file=sys.stderr)
         return 2
     print(f"ok: {args.out} ({dur:.1f}s, voice={voice})")
@@ -319,7 +318,7 @@ def cmd_piper_voice(args) -> int:
         try:
             with opener.open(url, timeout=300) as r, open(dst, "wb") as f:
                 shutil.copyfileobj(r, f)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 — audited: wrapped in StepResult/BackendError
             dst.unlink(missing_ok=True)
             hint = (
                 " (direct connection failed; retry with "

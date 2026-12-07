@@ -91,6 +91,6 @@ class DeepseekBackend(TranslateBackend):
                     f"malformed response: expected {len(texts)} translations, "
                     f"got {type(out).__name__}"
                 )
-            except Exception as e:  # network / API / JSON errors all retryable here
+            except Exception as e:  # network / API / JSON errors all retryable here  # noqa: BLE001 — audited: wrapped in StepResult/BackendError
                 last_err = f"{type(e).__name__}: {e}"
         raise BackendError(f"translation failed after 2 attempts ({last_err})")

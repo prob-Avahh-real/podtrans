@@ -11,13 +11,18 @@ import re
 import shutil
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC
 from pathlib import Path
 
-from podtrans.config import Config, LANG_NAMES
+from podtrans.config import LANG_NAMES, Config
 
 JOB_ID_RE = re.compile(r"^[a-f0-9]{12}$")
 ARTIFACT_KINDS = {"audio", "srt", "transcript"}
 QUEUE_SIZE = 2
+MAX_UPLOAD_BYTES = 500 * 1024 * 1024  # reject larger uploads before they hit disk
+MAX_GLOSSARY_TERMS = 1000
+MAX_TERM_LEN = 200
+MAX_GLOSS_LEN = 500
 
 
 # -- job state on disk ------------------------------------------------------
@@ -65,9 +70,9 @@ class JobStore:
 
 
 def _now_iso() -> str:
-    from datetime import datetime, timezone
+    from datetime import datetime
 
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 # -- production runner ------------------------------------------------------
@@ -107,13 +112,13 @@ def make_app(runner, jobs_root: str | Path, cfg: Config):
     executor = ThreadPoolExecutor(max_workers=QUEUE_SIZE)
     allowed_langs = set(LANG_NAMES)
 
-    def _worker(job_id: str, audio_path: str, langs: list[str]):
+    def _worker(job_id: str, audio_path: str, langs: list[str], job_cfg: Config):
         state = store.read(job_id) or {}
         state["status"] = "running"
         store.write(job_id, state)
         try:
-            out = runner(audio_path, langs, store.dir(job_id), cfg)
-        except Exception as e:  # worker boundary: any failure is observable
+            out = runner(audio_path, langs, store.dir(job_id), job_cfg)
+        except Exception as e:  # worker boundary: any failure is observable  # noqa: BLE001 — audited: wrapped in StepResult/BackendError
             out = {"status": "failed", "reason": f"{type(e).__name__}: {e}"}
         state.update(out)
         store.write(job_id, state)
@@ -122,14 +127,14 @@ def make_app(runner, jobs_root: str | Path, cfg: Config):
         except OSError:
             pass
 
-    def _submit(audio_path: str, langs: list[str], job_id: str):
-        executor.submit(_worker, job_id, audio_path, langs)
+    def _submit(audio_path: str, langs: list[str], job_id: str, job_cfg: Config):
+        executor.submit(_worker, job_id, audio_path, langs, job_cfg)
 
     app = FastAPI(title="podtrans", version="0.1.0")
 
     @app.post("/jobs")
     async def create_job(
-        file: UploadFile = File(...),
+        file: UploadFile = File(...),  # noqa: B008 — FastAPI dependency idiom
         langs: str = Form(default=""),
         window_sec: float | None = Form(default=None),
         window_overlap_sec: float | None = Form(default=None),
@@ -140,16 +145,42 @@ def make_app(runner, jobs_root: str | Path, cfg: Config):
         bad = [c for c in codes if c not in allowed_langs]
         if bad:
             raise HTTPException(422, f"unsupported language(s): {', '.join(bad)}")
+        if window_sec is not None and window_sec <= 0:
+            raise HTTPException(422, "window_sec must be > 0")
+        if window_overlap_sec is not None and window_overlap_sec <= 0:
+            raise HTTPException(422, "window_overlap_sec must be > 0")
+        if (
+            window_sec is not None
+            and window_overlap_sec is not None
+            and window_overlap_sec >= window_sec
+        ):
+            raise HTTPException(422, "window_overlap_sec must be < window_sec")
         job_id = store.create(file.filename or "audio.bin")
         audio_path = store.dir(job_id) / "input.bin"
-        with audio_path.open("wb") as f:
-            shutil.copyfileobj(file.file, f)
-        if window_sec:
-            cfg.window_sec = window_sec
-            cfg.window_force = True
-        if window_overlap_sec:
-            cfg.window_overlap_sec = window_overlap_sec
-        _submit(str(audio_path), codes, job_id)
+        total = 0
+        try:
+            with audio_path.open("wb") as f:
+                while chunk := file.file.read(1024 * 1024):
+                    total += len(chunk)
+                    if total > MAX_UPLOAD_BYTES:
+                        raise HTTPException(
+                            413, f"upload exceeds {MAX_UPLOAD_BYTES} bytes"
+                        )
+                    f.write(chunk)
+        except Exception:
+            audio_path.unlink(missing_ok=True)
+            shutil.rmtree(store.dir(job_id), ignore_errors=True)
+            raise
+        # per-job config: window params must not race on the shared cfg
+        import copy
+
+        job_cfg = copy.deepcopy(cfg)
+        if window_sec is not None:
+            job_cfg.window_sec = window_sec
+            job_cfg.window_force = True
+        if window_overlap_sec is not None:
+            job_cfg.window_overlap_sec = window_overlap_sec
+        _submit(str(audio_path), codes, job_id, job_cfg)
         return JSONResponse(
             {"job_id": job_id, "status": "queued"}, status_code=202
         )
@@ -175,8 +206,9 @@ def make_app(runner, jobs_root: str | Path, cfg: Config):
         rel = (state.get("artifacts") or {}).get(lang, {}).get(kind)
         if not rel:
             raise HTTPException(404, "artifact not found")
-        path = store.dir(job_id) / rel
-        if not path.is_file():
+        job_dir = store.dir(job_id).resolve()
+        path = (store.dir(job_id) / rel).resolve()
+        if not path.is_relative_to(job_dir) or not path.is_file():
             raise HTTPException(404, "artifact not found")
         return FileResponse(str(path), filename=path.name)
 
@@ -188,13 +220,25 @@ def make_app(runner, jobs_root: str | Path, cfg: Config):
     async def put_glossary(body: dict):
         if not isinstance(body, dict):
             raise HTTPException(422, "body must be {term: {lang: translation}}")
+        if len(body) > MAX_GLOSSARY_TERMS:
+            raise HTTPException(422, f"too many terms (max {MAX_GLOSSARY_TERMS})")
         data = cfg.glossary()
-        for term, per_lang in body.items():
+        for raw_term, per_lang in body.items():
+            if (
+                not isinstance(raw_term, str)
+                or not raw_term.strip()
+                or len(raw_term) > MAX_TERM_LEN
+            ):
+                raise HTTPException(422, f"invalid term {raw_term!r}")
             if not isinstance(per_lang, dict):
-                raise HTTPException(422, f"term {term!r}: value must be a mapping")
-            data.setdefault(term, {}).update(
-                {str(k): str(v) for k, v in per_lang.items()}
-            )
+                raise HTTPException(422, f"term {raw_term!r}: value must be a mapping")
+            clean = {}
+            for k, v in per_lang.items():
+                if not isinstance(k, str) or len(str(v)) > MAX_GLOSS_LEN:
+                    raise HTTPException(422, f"term {raw_term!r}: invalid translation")
+                clean[str(k)] = str(v)
+            # store under the stripped key so " AI " and "AI" merge
+            data.setdefault(raw_term.strip(), {}).update(clean)
         try:
             cfg.save_glossary(data)
         except ValueError as e:

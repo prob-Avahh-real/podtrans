@@ -34,6 +34,7 @@ requires_model = pytest.mark.skipif(
 def _cfg(model: str = "") -> Config:
     cfg = Config()
     cfg.piper_model_path = model
+    cfg.tts_backend = "piper"  # default is "edge"; this suite exercises piper
     return cfg
 
 
@@ -87,7 +88,7 @@ def test_real_pipeline_with_piper_tts(tmp_path, monkeypatch):
         def translate_batch(self, texts, target_lang, **kw):
             return [f"{t} in English" for t in texts]
 
-    import podtrans.backends.registry as registry
+    from podtrans.backends import registry
     monkeypatch.setattr(registry, "create_asr", lambda kind, cfg: FakeAsr())
     monkeypatch.setattr(registry, "create_translate", lambda kind, cfg: FakeTranslate())
 

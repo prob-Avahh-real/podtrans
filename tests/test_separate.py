@@ -82,7 +82,6 @@ def test_pipeline_reports_separation_failure_explicitly(tmp_path, monkeypatch):
     """separate=True with demucs missing/unusable must fail the run with an
     observable reason, never silently continue unmixed."""
     import podtrans.pipeline as pl
-    from podtrans.backends.base import BackendError
     from podtrans.config import Config
 
     def fail_sep(src, out_dir, model_name, device):
@@ -133,7 +132,7 @@ def test_pipeline_with_real_separation_end_to_end(tmp_path, monkeypatch):
             )
             return 1.0
 
-    import podtrans.backends.registry as registry
+    from podtrans.backends import registry
     monkeypatch.setattr(registry, "create_asr", lambda kind, cfg: FakeAsr())
     monkeypatch.setattr(registry, "create_translate", lambda kind, cfg: FakeTranslate())
     monkeypatch.setattr(registry, "create_tts", lambda kind, cfg: FakeTts())

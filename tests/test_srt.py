@@ -18,7 +18,6 @@ def test_round_trip(tmp_path):
 
 
 def test_timestamp_format():
-    p = None
     from podtrans.core.srt import _ts
 
     assert _ts(0) == "00:00:00,000"

@@ -1,6 +1,8 @@
 """Windowed-processing pure functions."""
 from __future__ import annotations
 
+import itertools
+
 import pytest
 
 from podtrans.core.models import Segment
@@ -34,7 +36,7 @@ def test_many_windows_cover_full_range():
     assert wins[0].start == 0.0
     assert wins[-1].end == 1000.0
     # consecutive windows overlap by exactly overlap_sec
-    for a, b in zip(wins, wins[1:]):
+    for a, b in itertools.pairwise(wins):
         assert b.start == a.end - 10.0
 
 
@@ -42,7 +44,7 @@ def test_no_gap_between_keep_ranges():
     # kept coverage must be contiguous: window i keeps up to its end-overlap
     # (= next window's start); window i+1 keeps from its own start on.
     wins = plan_windows(500.0, 60.0, 10.0)
-    for a, b in zip(wins, wins[1:]):
+    for a, b in itertools.pairwise(wins):
         assert a.start + a.keep_max == b.start
         assert b.keep_min == 0.0
 

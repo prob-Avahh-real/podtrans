@@ -117,7 +117,7 @@ class Config:
             specs.append(LangSpec(code=code, name=LANG_NAMES[code], voice=voice))
         return specs
 
-    def with_langs(self, codes: list[str], voices: dict[str, str] | None = None) -> "Config":
+    def with_langs(self, codes: list[str], voices: dict[str, str] | None = None) -> Config:
         for c in codes:
             if c not in LANG_NAMES:
                 raise ValueError(f"unsupported language '{c}'; supported: {sorted(LANG_NAMES)}")

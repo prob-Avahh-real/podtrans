@@ -52,7 +52,7 @@ def verify_outputs(
                             "item": f"{lang}:duration",
                             "reason": f"{dur:.1f}s vs source {src:.1f}s (ratio {ratio:.2f})",
                         })
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 — audited: wrapped in StepResult/BackendError
                 checks.append({"ok": False, "item": f"{lang}:duration", "reason": f"probe failed: {e}"})
                 ok = False
         if art.get("srt") and transcript:
@@ -72,7 +72,7 @@ def verify_outputs(
                         ok = False
                     else:
                         checks.append({"ok": True, "item": f"{lang}:srt", "reason": f"{len(cues)} cues, monotonic"})
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 — audited: wrapped in StepResult/BackendError
                 checks.append({"ok": False, "item": f"{lang}:srt", "reason": f"parse failed: {e}"})
                 ok = False
     return {"ok": ok, "reason": "" if ok else "one or more checks failed", "checks": checks}

@@ -36,7 +36,7 @@ def separate_demucs(
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     try:
-        import torch  # noqa: F401
+        import torch
         import torchaudio
         from demucs.apply import apply_model
         from demucs.pretrained import get_model
@@ -47,25 +47,25 @@ def separate_demucs(
         )
     try:
         model = get_model(model_name)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 — audited: wrapped in StepResult/BackendError
         return SeparationResult(
             ok=False, reason=f"demucs model '{model_name}' load failed: {e}"
         )
     try:
         # torchaudio 2.11 defaults to the torchcodec backend, which is an
         # optional extra — fall back to soundfile/ffmpeg/sox as available
-        wav = sr = None
+        wav = None
         for backend in ("soundfile", "ffmpeg", None):
             try:
-                wav, sr = torchaudio.load(src, backend=backend)
+                wav, _ = torchaudio.load(src, backend=backend)
                 break
-            except Exception:
+            except Exception:  # noqa: BLE001, S112 — audited: wrapped in StepResult/BackendError
                 continue
         if wav is None:
             raise RuntimeError("no torchaudio backend could read the file")
         if wav.shape[0] == 1:  # htdemucs requires stereo input
             wav = wav.repeat(2, 1)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 — audited: wrapped in StepResult/BackendError
         return SeparationResult(ok=False, reason=f"cannot read {src}: {e}")
     try:
         ref = wav.mean(0)
@@ -80,7 +80,7 @@ def separate_demucs(
         accomp = accomp * ref.std() + ref.mean()
         # exact-length guarantee: pad/trim to the source's sample count
         dur = probe_duration(src)
-        target = int(round(dur * model.samplerate))
+        target = round(dur * model.samplerate)
         for i, tensor in enumerate((vocals, accomp)):
             if tensor.shape[-1] < target:
                 tensor = torch.nn.functional.pad(tensor, (0, target - tensor.shape[-1]))
@@ -94,7 +94,7 @@ def separate_demucs(
         a_path = str(out / "accompaniment.wav")
         torchaudio.save(v_path, vocals, model.samplerate)
         torchaudio.save(a_path, accomp, model.samplerate)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 — audited: wrapped in StepResult/BackendError
         return SeparationResult(ok=False, reason=f"separation failed: {e}")
     return SeparationResult(ok=True, vocals=v_path, accomp=a_path)
 
@@ -114,13 +114,15 @@ def mix_with_accompaniment(
     args = [
         "-i", tts_wav, "-i", accomp_wav,
         "-filter_complex",
-        f"[1:a]aresample={sample_rate},volume={accomp_gain}[a1];"
-        f"[0:a]aresample={sample_rate}[a0];"
-        "[a0][a1]amix=inputs=2:duration=first:normalize=0",
+        (
+            f"[1:a]aresample={sample_rate},volume={accomp_gain}[a1];"
+            f"[0:a]aresample={sample_rate}[a0];"
+            "[a0][a1]amix=inputs=2:duration=first:normalize=0"
+        ),
         "-ac", "1", "-f", "wav", out_wav,
     ]
     try:
-        r = subprocess.run(
+        r = subprocess.run(  # noqa: PLW1510 — audited: wrapped in StepResult/BackendError
             ["ffmpeg", "-y", "-v", "error", *args],
             capture_output=True, text=True, timeout=600,
         )

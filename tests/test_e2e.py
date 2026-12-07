@@ -5,7 +5,6 @@ Skipped by default (CI has no DEEPSEEK_API_KEY); run locally:
 """
 import os
 import shutil
-import subprocess
 
 import pytest
 

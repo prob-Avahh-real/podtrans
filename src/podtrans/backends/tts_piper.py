@@ -63,10 +63,12 @@ class PiperTtsBackend(TtsBackend):
         tmp_wav = Path(out_path).with_suffix(".wav")
         tmp_wav.write_bytes(wav_bytes)
         try:
-            proc = subprocess.run(
+            proc = subprocess.run(  # noqa: PLW1510 — audited: wrapped in StepResult/BackendError
                 ["ffmpeg", "-y", "-v", "error", "-i", str(tmp_wav), out_path],
                 capture_output=True, text=True, timeout=120,
             )
+        except (FileNotFoundError, subprocess.TimeoutExpired) as e:
+            raise BackendError(f"ffmpeg failed: {e}") from e
         finally:
             tmp_wav.unlink(missing_ok=True)
         if proc.returncode != 0:

@@ -20,6 +20,13 @@ export DEEPSEEK_API_KEY=...   # 或 config.yaml 里配 llm.api_key
 
 依赖 `ffmpeg`(解码/编码/组装)。
 
+可选后端(按需装,核心不含 copyleft 依赖,见 THIRD_PARTY_NOTICES.md):
+
+- `.[piper]` 本地 Piper 音色;`.[separate]` Demucs 分离/伴奏保留
+- `.[edge]` Edge 免费在线音色 —— **edge-tts 是 LGPL-3.0/MIT 双许可**,
+  刻意放在可选 extra 里,Apache-2.0 核心默认不引入;介意许可证组合就别装
+  (默认音色走的也是 edge 后端,装了这个 extra 才有默认音色)。
+
 ## 使用
 
 ```bash
@@ -161,3 +168,19 @@ DEEPSEEK_API_KEY=... .venv/bin/python -m pytest tests/test_e2e.py -m e2e -s   # 
 
 - `active/ai/TTS`:TTS 引擎库(Edge/Piper/Kokoro 工厂封装,单引擎调用)。podtrans 的 edge-tts 后端未来可接它做第二 TTS 引擎。
 - 本工程定位:端到端「音频进、多语言音频出」的翻译流水线 + agent 编排。
+
+## 许可与完整性验证
+
+- **License**:Apache-2.0(见 LICENSE、NOTICE)。核心依赖全为
+  MIT/BSD-3/Apache-2.0 兼容许可;copyleft 组件(edge-tts LGPL-3.0/MIT、
+  piper-tts GPL-3.0)只在可选 extra 里,详见 THIRD_PARTY_NOTICES.md。
+- **安全**:漏洞上报与安全模型见 SECURITY.md;依赖用 pip-audit 审计。
+- **签名**:release tag 与 dist 产物用 SSH(Ed25519)签名:
+
+```bash
+tools/sign-release.sh v0.1.0     # 构建 dist → SHA256SUMS → SSH 签名 → 签名 tag
+tools/verify-release.sh v0.1.0   # 校验全部签名 + 校验和 + tag 签名
+```
+
+签名 principal:`272769682+prob-Avahh-real@users.noreply.github.com`
+(白名单 docs/allowed_signers)。

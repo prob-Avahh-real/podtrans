@@ -49,7 +49,7 @@ class CountingTts:
 
 @pytest.fixture
 def counting(monkeypatch):
-    import podtrans.backends.registry as registry
+    from podtrans.backends import registry
 
     tr = CountingTranslate()
     tt = CountingTts()

@@ -1,0 +1,10 @@
+podtrans
+Copyright 2026 prob-Avahh-real (https://github.com/prob-Avahh-real)
+
+This product is licensed under the Apache License, Version 2.0
+(the "License"); see the LICENSE file at the root of this repository.
+
+This product includes no third-party code vendored in this repository.
+All third-party software is declared as pip dependencies; their licenses
+are listed in THIRD_PARTY_NOTICES.md. None of the dependencies ship a
+NOTICE file that requires inclusion under Apache-2.0 section 4(d).

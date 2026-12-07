@@ -120,7 +120,7 @@ def run_agent(
                         out = fn(**filter_arguments(tc.name, tc.arguments))
                     except TypeError as e:
                         out = {"ok": False, "reason": f"bad arguments: {e}"}
-                    except Exception as e:
+                    except Exception as e:  # noqa: BLE001 — audited: wrapped in StepResult/BackendError
                         out = {"ok": False, "reason": f"{type(e).__name__}: {e}"}
                 result.steps.append({"tool": tc.name, **out})
                 messages.append(

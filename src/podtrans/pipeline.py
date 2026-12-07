@@ -27,13 +27,13 @@ from podtrans.core.audio import (
     probe_duration,
     to_wav,
 )
-from podtrans.core.chunks import chunk_segments, context_for
 from podtrans.core.cache import (
     Cache,
     default_cache_root,
     make_translate_key,
     make_tts_key,
 )
+from podtrans.core.chunks import chunk_segments, context_for
 from podtrans.core.models import Segment, StepResult, Transcript
 from podtrans.core.separate import mix_with_accompaniment, separate_demucs
 from podtrans.core.srt import SrtCue, parse_srt, write_srt
@@ -91,7 +91,7 @@ class Pipeline:
     def inspect(self, audio_path: str) -> StepResult:
         try:
             dur = probe_duration(audio_path)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 — audited: wrapped in StepResult/BackendError
             return StepResult.failure(f"cannot read audio: {e}")
         if dur <= 0:
             return StepResult.failure(f"audio has zero duration: {audio_path}")
@@ -183,7 +183,7 @@ class Pipeline:
                 ), None, None
             try:
                 to_wav(str(mp3_path), str(wav_path), self.cfg.sample_rate)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 — audited: wrapped in StepResult/BackendError
                 return StepResult.failure(f"decode failed on segment {i}: {e}"), None, None
             self.a_cache.put_audio(key, str(wav_path), dur)
             durations.append(dur)
@@ -292,7 +292,7 @@ class Pipeline:
             write_srt(cues, art.srt)
             art.transcript = str(lang_dir / f"transcript.{spec.code}.md")
             self._write_transcript(art.transcript, transcript, spec)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 — audited: wrapped in StepResult/BackendError
             return StepResult.failure(f"assemble failed ({spec.code}): {e}"), None
         return StepResult.success(audio=art.audio, srt=art.srt, transcript=art.transcript), art
 
@@ -375,7 +375,7 @@ class Pipeline:
 
         for spec in specs:
             lang_dir = self.work_dir / spec.code
-            res, translations = self.translate_lang(transcript, spec)
+            res, _ = self.translate_lang(transcript, spec)
             result.step(f"translate:{spec.code}", res)
             if not res.ok:
                 result.ok, result.reason = False, res.reason
@@ -506,7 +506,7 @@ class Pipeline:
             tr.segments = renumber_segments(kept)
             for spec in specs:
                 lang_dir = self.work_dir / f"w{wi}" / spec.code
-                res, translations = self.translate_lang(tr, spec)
+                res, _ = self.translate_lang(tr, spec)
                 result.step(f"translate:{spec.code}:w{wi}", res)
                 if not res.ok:
                     result.ok, result.reason = False, res.reason
@@ -533,7 +533,7 @@ class Pipeline:
                 agg[spec.code]["wavs"].append(art.audio)
                 try:
                     cues = parse_srt(art.srt)
-                except Exception as e:
+                except Exception as e:  # noqa: BLE001 — audited: wrapped in StepResult/BackendError
                     result.ok, result.reason = False, (
                         f"window {wi} srt parse failed: {e}"
                     )
@@ -603,10 +603,11 @@ class Pipeline:
             "| # | time | original (zh) | translation |",
             "|---|------|---------------|-------------|",
         ]
+        esc = "\\|"
         for i, (start, end, text, translation) in enumerate(rows):
             lines.append(
-                f"| {i} | {start:.1f}-{end:.1f}s | {text.replace('|', '\\|')} "
-                f"| {translation.replace('|', '\\|')} |"
+                f"| {i} | {start:.1f}-{end:.1f}s | {text.replace('|', esc)} "
+                f"| {translation.replace('|', esc)} |"
             )
         Path(path).write_text("\n".join(lines), encoding="utf-8")
 

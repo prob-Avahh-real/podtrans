@@ -21,7 +21,9 @@ class _Seg:
 
 class _Resp:
     language = "zh"
-    segments = [_Seg(0.0, 1.5, "第一句"), _Seg(1.5, 3.0, "第二句")]
+
+    def __init__(self):
+        self.segments = [_Seg(0.0, 1.5, "第一句"), _Seg(1.5, 3.0, "第二句")]
 
 
 class _Transcriptions:

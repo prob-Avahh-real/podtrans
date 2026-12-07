@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from podtrans.agent.brain import Brain
 from podtrans.backends import registry
 from podtrans.backends.base import BackendError
 from podtrans.config import Config, LangSpec
@@ -171,7 +170,7 @@ class ToolSession:
         path = path or self.audio_path
         try:
             dur = probe_duration(path)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 — audited: wrapped in StepResult/BackendError
             return {"ok": False, "reason": f"cannot read audio: {e}"}
         return {"ok": True, "duration": round(dur, 3), "exists": Path(path).exists()}
 

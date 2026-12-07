@@ -1,0 +1,4 @@
+# Allowed signers for podtrans releases (OpenSSH allowed_signers format).
+# Principal = GitHub noreply identity of the signing key owner.
+# Used by `git tag -v` and tools/verify-release.sh.
+272769682+prob-Avahh-real@users.noreply.github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOy2hZUiEuL/Yntj9fJHkEptf47FUHqjHcn3gm3aXUR+

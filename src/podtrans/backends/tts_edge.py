@@ -4,8 +4,8 @@ from __future__ import annotations
 import asyncio
 
 from podtrans.backends.base import BackendError, TtsBackend
-from podtrans.core.audio import probe_duration
 from podtrans.core.align import rate_percent
+from podtrans.core.audio import probe_duration
 
 
 class EdgeTtsBackend(TtsBackend):
@@ -18,7 +18,10 @@ class EdgeTtsBackend(TtsBackend):
         try:
             import edge_tts
         except ImportError as e:
-            raise BackendError(f"edge-tts not installed ({e}); pip install edge-tts") from e
+            raise BackendError(
+                f"edge-tts not installed ({e}); "
+                f"pip install podtrans[edge] (edge-tts is GPL-3.0, optional)"
+            ) from e
         if not text.strip():
             raise BackendError("refusing to synthesize empty text")
         rate_str = rate_percent(rate)

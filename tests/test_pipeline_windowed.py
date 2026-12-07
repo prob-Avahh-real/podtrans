@@ -6,6 +6,7 @@ must be continuous, monotonic, and match the source duration.
 """
 import shutil
 import subprocess
+from itertools import pairwise
 
 import pytest
 
@@ -51,7 +52,7 @@ class FakeTts:
 
 @pytest.fixture
 def fakes(monkeypatch):
-    import podtrans.backends.registry as registry
+    from podtrans.backends import registry
 
     monkeypatch.setattr(registry, "create_asr", lambda kind, cfg: FakeAsr())
     monkeypatch.setattr(registry, "create_translate", lambda kind, cfg: FakeTranslate())
@@ -87,7 +88,7 @@ def test_windowed_run_stitches_continuously(tmp_path, fakes, audio12):
     cues = parse_srt(art.srt)
     assert cues, "expected stitched cues"
     # monotonic, in range, and no overlap-tail duplicates (0.7s spacing kept)
-    for a, b in zip(cues, cues[1:]):
+    for a, b in pairwise(cues):
         assert b.start >= a.start
         assert b.start - a.start > 0.3
     assert cues[0].start >= 0.0
@@ -138,7 +139,7 @@ class FakeEmptyTailAsr(FakeAsr):
 
 
 def test_silent_window_placeholder(tmp_path, fakes, audio12, monkeypatch):
-    import podtrans.backends.registry as registry
+    from podtrans.backends import registry
 
     monkeypatch.setattr(registry, "create_asr", lambda kind, cfg: FakeEmptyTailAsr())
     cfg = Config(cache_enabled=False)

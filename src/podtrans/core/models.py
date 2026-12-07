@@ -36,9 +36,9 @@ class StepResult:
     data: dict = field(default_factory=dict)
 
     @classmethod
-    def success(cls, **data) -> "StepResult":
+    def success(cls, **data) -> StepResult:
         return cls(ok=True, data=data)
 
     @classmethod
-    def failure(cls, reason: str, **data) -> "StepResult":
+    def failure(cls, reason: str, **data) -> StepResult:
         return cls(ok=False, reason=reason, data=data)

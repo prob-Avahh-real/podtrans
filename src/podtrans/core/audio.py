@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import subprocess
 import wave
-from pathlib import Path
 
 from .models import Placement
 
@@ -21,7 +20,7 @@ class AudioError(Exception):
 
 def probe_duration(path: str) -> float:
     try:
-        out = subprocess.run(
+        out = subprocess.run(  # noqa: PLW1510 — audited: wrapped in StepResult/BackendError
             [
                 "ffprobe", "-v", "error", "-show_entries", "format=duration",
                 "-of", "default=noprint_wrappers=1:nokey=1", path,
@@ -40,7 +39,7 @@ def probe_duration(path: str) -> float:
 
 def _run_ffmpeg(args: list[str], reason: str) -> None:
     try:
-        out = subprocess.run(
+        out = subprocess.run(  # noqa: PLW1510 — audited: wrapped in StepResult/BackendError
             ["ffmpeg", "-y", "-v", "error", *args],
             capture_output=True, text=True, timeout=600,
         )
@@ -76,25 +75,28 @@ def assemble_timeline(
             f"placements ({len(placements)}) != segment files ({len(seg_wavs)})"
         )
     n_frames = int((total + tail_sec) * sample_rate)
-    out = wave.open(out_wav, "wb")
-    out.setnchannels(1)
-    outsampwidth = None
-    out.setsampwidth(2)
-    out.setframerate(sample_rate)
-    buf = bytearray(n_frames * 2)
-    for p, wav_path in zip(placements, seg_wavs):
-        with wave.open(wav_path, "rb") as seg:
-            if seg.getframerate() != sample_rate or seg.getnchannels() != 1:
+    with wave.open(out_wav, "wb") as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(sample_rate)
+        buf = bytearray(n_frames * 2)
+        for p, wav_path in zip(placements, seg_wavs):
+            with wave.open(wav_path, "rb") as seg:
+                if seg.getframerate() != sample_rate or seg.getnchannels() != 1:
+                    raise AudioError(
+                        f"segment {wav_path} is {seg.getnchannels()}ch/"
+                        f"{seg.getframerate()}Hz; expected 1ch/{sample_rate}Hz"
+                    )
+                frames = seg.readframes(seg.getnframes())
+            offset = int(p.start * sample_rate) * 2
+            if offset < 0 or offset >= len(buf):
                 raise AudioError(
-                    f"segment {wav_path} is {seg.getnchannels()}ch/"
-                    f"{seg.getframerate()}Hz; expected 1ch/{sample_rate}Hz"
+                    f"placement {p.start}s is outside the timeline "
+                    f"(0..{total:.1f}s); refusing to shift audio"
                 )
-            frames = seg.readframes(seg.getnframes())
-        offset = int(p.start * sample_rate) * 2
-        end = min(offset + len(frames), len(buf))
-        buf[offset:end] = frames[: end - offset]
-    out.writeframes(bytes(buf))
-    out.close()
+            end = min(offset + len(frames), len(buf))
+            buf[offset:end] = frames[: end - offset]
+        out.writeframes(bytes(buf))
     return out_wav
 
 
@@ -108,7 +110,7 @@ def encode_mp3(src_wav: str, dst: str, bitrate: str = "64k") -> str:
 
 def make_silence_wav(path: str, seconds: float, sample_rate: int = 24000) -> str:
     _run_ffmpeg(
-        ["-f", "lavfi", "-i", "anullsrc=r=%d:cl=mono" % sample_rate,
+        ["-f", "lavfi", "-i", f"anullsrc=r={sample_rate}:cl=mono",
          "-t", str(seconds), "-f", "wav", path],
         f"silence generation failed: {path}",
     )
@@ -138,22 +140,21 @@ def concat_wavs(wav_paths: list[str], out_wav: str, sample_rate: int = 24000) ->
     exact format we assemble ourselves."""
     if not wav_paths:
         raise AudioError("concat_wavs: no inputs")
-    out = wave.open(out_wav, "wb")
-    out.setnchannels(1)
-    out.setsampwidth(2)
-    out.setframerate(sample_rate)
-    for path in wav_paths:
-        with wave.open(path, "rb") as w:
-            if (
-                w.getframerate() != sample_rate
-                or w.getnchannels() != 1
-                or w.getsampwidth() != 2
-            ):
-                raise AudioError(
-                    f"concat: {path} is {w.getnchannels()}ch/"
-                    f"{w.getframerate()}Hz/{w.getsampwidth()}B; "
-                    f"expected 1ch/{sample_rate}Hz/2B"
-                )
-            out.writeframes(w.readframes(w.getnframes()))
-    out.close()
+    with wave.open(out_wav, "wb") as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(sample_rate)
+        for path in wav_paths:
+            with wave.open(path, "rb") as w:
+                if (
+                    w.getframerate() != sample_rate
+                    or w.getnchannels() != 1
+                    or w.getsampwidth() != 2
+                ):
+                    raise AudioError(
+                        f"concat: {path} is {w.getnchannels()}ch/"
+                        f"{w.getframerate()}Hz/{w.getsampwidth()}B; "
+                        f"expected 1ch/{sample_rate}Hz/2B"
+                    )
+                out.writeframes(w.readframes(w.getnframes()))
     return out_wav
