@@ -11,7 +11,11 @@ requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
 dependencies = [
     "faster-whisper>=1.2",
-    "av<15",  # faster-whisper needs av.open(metadata_errors=...); removed in av 15+
+    # faster-whisper needs av.open(metadata_errors=...), removed in av 15+.
+    # av 14.3.0 is an empty release and 14.4.0 is sdist-only (no wheels), so
+    # any "<15" range breaks fresh installs by falling back to a source build
+    # (needs ffmpeg7/Cython). Pin to the last wheeled release.
+    "av==14.2.0",
     "edge-tts>=7.0",
     "openai>=1.0",
     "PyYAML>=6.0",
