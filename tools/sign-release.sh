@@ -26,7 +26,8 @@ PYTHON_BIN="${PYTHON:-python3}"
 
 # 2. Checksum manifest + SSH signatures over every artifact
 rm -f dist/*.sig dist/SHA256SUMS
-(cd dist && find . -maxdepth 1 -type f | cut -c3- | sort | xargs sha256sum > SHA256SUMS)
+(cd dist && find . -maxdepth 1 -type f ! -name SHA256SUMS ! -name '*.sig' \
+   | cut -c3- | sort | xargs sha256sum > SHA256SUMS)
 while IFS= read -r f; do
   ssh-keygen -Y sign -f "$KEY_PRIV" -n "$NS" "$f"
 done < <(find dist -type f ! -name "*.sig" ! -name "SHA256SUMS" | sort)
