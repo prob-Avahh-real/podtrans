@@ -18,8 +18,16 @@ pytestmark = pytest.mark.skipif(
 )
 
 MODEL = Path.home() / ".local/share/podtrans/models/en_US-lessac-medium.onnx"
+try:
+    import piper  # noqa: F401
+
+    _has_piper_pkg = True
+except ImportError:
+    _has_piper_pkg = False
+
 requires_model = pytest.mark.skipif(
-    not MODEL.exists(), reason="piper voice model not downloaded"
+    not (MODEL.exists() and _has_piper_pkg),
+    reason="piper voice model or piper package not installed",
 )
 
 
