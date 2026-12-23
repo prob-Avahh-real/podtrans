@@ -1,0 +1,43 @@
+1
+00:00:00,000 --> 00:00:01,883
+Bienvenidos a escuchar el programa de hoy
+
+2
+00:00:02,300 --> 00:00:05,309
+Hoy vamos a hablar sobre el desarrollo de los asistentes de inteligencia artificial
+
+3
+00:00:06,140 --> 00:00:08,282
+Desde simples robots de preguntas y respuestas
+
+4
+00:00:08,200 --> 00:00:11,117
+hasta agentes inteligentes capaces de planificar tareas de forma autónoma
+
+5
+00:00:10,740 --> 00:00:12,752
+la evolución tecnológica es muy rápida
+
+6
+00:00:12,800 --> 00:00:15,399
+Muchas personas temen que la IA reemplace el trabajo humano
+
+7
+00:00:16,140 --> 00:00:18,060
+pero una perspectiva más realista es que
+
+8
+00:00:17,920 --> 00:00:20,302
+la IA se convertirá en una nueva herramienta de producción
+
+9
+00:00:20,740 --> 00:00:21,608
+Bien
+
+10
+00:00:21,500 --> 00:00:23,051
+Gracias a todos por escuchar
+
+11
+00:00:23,040 --> 00:00:25,968
+Nos vemos en el próximo episodio

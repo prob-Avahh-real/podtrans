@@ -1,5 +1,7 @@
 # podtrans — 中文播客多语言翻译 agent
 
+**Live Demo**: [https://prob-Avahh-real.github.io/podtrans/](https://prob-Avahh-real.github.io/podtrans/)
+
 把一段中文播客音频翻译成多语言版本:转写 → 翻译 → 合成语音 → 对齐时间轴 → 导出 MP3 + SRT 字幕 + 对照文稿。
 
 两条使用路径:
