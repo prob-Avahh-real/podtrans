@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>podtrans — 中文播客多语言 Demo</title>
+  <meta name="description" content="podtrans 把中文播客做成多语言版本：转写、翻译、合成、对齐，导出 MP3、SRT 和对照稿。在线试听真实管线产物。">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2314100c'/%3E%3Cpath d='M8 20V12h3l5-4v16l-5-4H8zm12.2-6.2a4 4 0 010 4.4' fill='none' stroke='%23e0a15a' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&family=Newsreader:opsz,wght@6..72,500;6..72,600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <a class="skip" href="#studio">跳到试听台</a>
+
+  <header class="top">
+    <div class="wrap top-inner">
+      <a class="brand" href="./">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span>podtrans</span>
+      </a>
+      <nav class="nav" aria-label="页面导航">
+        <a href="#studio">试听</a>
+        <a href="#pipeline">管线</a>
+        <a href="#start">开始</a>
+        <a class="nav-gh" href="https://github.com/prob-Avahh-real/podtrans">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero wrap">
+      <p class="eyebrow">Product demo · 真实管线产物</p>
+      <h1>把一段中文播客，做成可以听的另一种语言。</h1>
+      <p class="lede">转写、翻译、合成、对齐。导出对齐时间轴的 MP3、SRT 字幕和中外对照稿。下面这段 24.7 秒样例来自仓库里的 <code>tests/data/sample_zh.mp3</code>，英/西音频与字幕由 podtrans 实际跑出。</p>
+    </section>
+
+    <section id="studio" class="studio wrap" aria-labelledby="studio-title">
+      <div class="studio-head">
+        <div>
+          <h2 id="studio-title">同步试听台</h2>
+          <p>切换语言时保留当前播放位置和播放状态。字幕与文稿按原时间轴对齐。</p>
+        </div>
+        <div class="lang-switch" role="tablist" aria-label="试听语言">
+          <button type="button" class="lang-btn is-active" role="tab" id="tab-zh" aria-selected="true" aria-controls="player" data-lang="zh">中文原声 <span>ZH</span></button>
+          <button type="button" class="lang-btn" role="tab" id="tab-en" aria-selected="false" aria-controls="player" data-lang="en">English <span>EN</span></button>
+          <button type="button" class="lang-btn" role="tab" id="tab-es" aria-selected="false" aria-controls="player" data-lang="es">Español <span>ES</span></button>
+        </div>
+      </div>
+
+      <div id="player" class="deck" role="region" aria-label="音频播放器">
+        <audio id="audio-zh" preload="auto" src="./assets/sample_zh.mp3"></audio>
+        <audio id="audio-en" preload="auto" src="./assets/podcast.en.mp3"></audio>
+        <audio id="audio-es" preload="auto" src="./assets/podcast.es.mp3"></audio>
+
+        <div class="deck-main">
+          <button type="button" class="play-btn" id="play-btn" aria-label="播放">
+            <svg class="icon-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg>
+            <svg class="icon-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h3.5v14H7zm6.5 0H17v14h-3.5z"/></svg>
+          </button>
+
+          <div class="deck-timeline">
+            <div class="time-row">
+              <span id="now-lang">中文原声</span>
+              <span id="time-readout" class="mono">00:00 / 00:24</span>
+            </div>
+            <div class="seek-wrap">
+              <div class="ticks" id="ticks" aria-hidden="true"></div>
+              <label class="sr-only" for="seek">播放进度</label>
+              <input id="seek" class="seek" type="range" min="0" max="1000" value="0" step="1">
+            </div>
+          </div>
+        </div>
+
+        <div class="deck-tools">
+          <div class="speed" role="group" aria-label="播放速度">
+            <button type="button" data-rate="0.75">0.75x</button>
+            <button type="button" data-rate="1" class="is-active">1x</button>
+            <button type="button" data-rate="1.25">1.25x</button>
+            <button type="button" data-rate="1.5">1.5x</button>
+          </div>
+          <div class="volume">
+            <button type="button" id="mute-btn" aria-label="静音" aria-pressed="false">
+              <svg class="icon-vol" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4h3l4 3V7L7 10H4zm11.5-.5a3.5 3.5 0 010 5M17.8 7a6.5 6.5 0 010 10" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+              <svg class="icon-mute" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4h3l4 3V7L7 10H4zm11 1.5 5 5m0-5-5 5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+            </button>
+            <label class="sr-only" for="volume">音量</label>
+            <input id="volume" type="range" min="0" max="1" step="0.01" value="1">
+          </div>
+        </div>
+
+        <div class="caption" id="caption" aria-live="polite">
+          <p class="caption-kicker">Live caption · 当前语段</p>
+          <p class="caption-zh" id="caption-zh">加载字幕中…</p>
+          <p class="caption-tr" id="caption-tr"></p>
+        </div>
+      </div>
+
+      <div class="transcript-panel">
+        <div class="transcript-head">
+          <h3>对照文稿 · 11 段</h3>
+          <div class="view-toggle" role="group" aria-label="文稿显示模式">
+            <button type="button" id="view-bi" class="is-active">双语对照</button>
+            <button type="button" id="view-tri">三语对照 ZH / EN / ES</button>
+          </div>
+        </div>
+        <ol class="segments" id="segments"></ol>
+      </div>
+
+      <div class="downloads">
+        <h3>下载真实产物</h3>
+        <p>以下文件即本页播放与展示所用的管线输出，路径均为站点相对路径。</p>
+        <div class="dl-grid">
+          <article>
+            <h4>中文原声</h4>
+            <a href="./assets/sample_zh.mp3" download>sample_zh.mp3</a>
+          </article>
+          <article>
+            <h4>English</h4>
+            <a href="./assets/podcast.en.mp3" download>podcast.en.mp3</a>
+            <a href="./assets/podcast.en.srt" download>podcast.en.srt</a>
+            <a href="./assets/transcript.en.md" download>transcript.en.md</a>
+          </article>
+          <article>
+            <h4>Español</h4>
+            <a href="./assets/podcast.es.mp3" download>podcast.es.mp3</a>
+            <a href="./assets/podcast.es.srt" download>podcast.es.srt</a>
+            <a href="./assets/transcript.es.md" download>transcript.es.md</a>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="pipeline" class="section wrap" aria-labelledby="pipeline-title">
+      <p class="eyebrow">How it works</p>
+      <h2 id="pipeline-title">一条从音频到多语言成品的管线</h2>
+      <ol class="pipe-strip">
+        <li>Chinese Podcast Audio</li>
+        <li>ASR</li>
+        <li>LLM Translation</li>
+        <li>TTS</li>
+        <li>Timeline Assembly</li>
+        <li>MP3 + SRT + Bilingual Transcript</li>
+      </ol>
+      <p class="section-copy">确定性管线把流程写成固定步骤：探测时长、转写、分块翻译、逐段合成、按原起点放回时间轴、写出字幕与对照稿。Agent 模式用同一套工具循环编排，失败可重试，并在结果里给出总结。</p>
+
+      <div class="cards">
+        <article>
+          <h3>两条使用路径</h3>
+          <p><code>podtrans pipe in.mp3 --langs en,es</code> 适合批量、无人值守。<code>--mode agent</code> 交给 LLM 编排，失败自动重试，可附加指令。</p>
+        </article>
+        <article>
+          <h3>本地 Piper 与兼容端点</h3>
+          <p>可选本地 Piper TTS，离线、无密钥。ASR / LLM / TTS 可接到 OpenAI 兼容端点，包括自建服务。</p>
+        </article>
+        <article>
+          <h3>Demucs 人声分离</h3>
+          <p>打开后用人声轨做 ASR，合成后再把原伴奏按可配置音量回混。分离失败会明确报错，不会静默降级。</p>
+        </article>
+        <article>
+          <h3>长音频窗口化</h3>
+          <p>超过默认 1200 秒的音频自动开窗，相邻窗口重叠，段级去重，合成时长对齐源长。无语音窗口用等长静音占位。</p>
+        </article>
+        <article>
+          <h3>术语表</h3>
+          <p>翻译时按 YAML 术语表做词汇级替换，适合节目名、产品名和固定译法。</p>
+        </article>
+        <article>
+          <h3>HTTP API</h3>
+          <p><code>podtrans serve</code> 提供任务上传、状态查询、产物下载和术语表读写。移动端可通过该接口远程调用。</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="start" class="section wrap" aria-labelledby="start-title">
+      <p class="eyebrow">Quick start</p>
+      <h2 id="start-title">在本机跑同一条样例</h2>
+      <p class="section-copy">需要 Python 3.11+、ffmpeg，以及翻译后端密钥。下面命令与 README 一致。</p>
+
+      <div class="code-block">
+        <div class="code-bar">
+          <span>安装并跑通英/西两版</span>
+          <button type="button" class="copy-btn" data-copy="install">复制</button>
+        </div>
+        <pre id="snippet-install"><code>python3 -m venv .venv
+.venv/bin/python -m pip install -e ".[dev]"
+export DEEPSEEK_API_KEY=...
+.venv/bin/python -m podtrans pipe tests/data/sample_zh.mp3 --langs en,es --out demo_out</code></pre>
+      </div>
+
+      <div class="code-block">
+        <div class="code-bar">
+          <span>Agent 模式</span>
+          <button type="button" class="copy-btn" data-copy="agent">复制</button>
+        </div>
+        <pre id="snippet-agent"><code>.venv/bin/python -m podtrans pipe tests/data/sample_zh.mp3 --langs en,es --mode agent --out demo_agent</code></pre>
+      </div>
+
+      <p class="repo-line">源码与完整说明：<a href="https://github.com/prob-Avahh-real/podtrans">github.com/prob-Avahh-real/podtrans</a></p>
+    </section>
+  </main>
+
+  <footer class="footer wrap">
+    <p>podtrans · Apache-2.0 · 本页为静态 GitHub Pages 演示，音频与字幕来自仓库样例的真实输出。</p>
+  </footer>
+
+  <script src="./app.js"></script>
+</body>
+</html>

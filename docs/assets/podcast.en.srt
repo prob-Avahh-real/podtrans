@@ -1,0 +1,43 @@
+1
+00:00:00,000 --> 00:00:02,026
+Welcome to today's episode.
+
+2
+00:00:02,300 --> 00:00:05,791
+Today we're going to talk about the development of AI assistants.
+
+3
+00:00:06,140 --> 00:00:07,931
+From simple question-and-answer bots
+
+4
+00:00:08,200 --> 00:00:10,637
+to intelligent agents that can plan tasks autonomously,
+
+5
+00:00:10,740 --> 00:00:12,660
+technology is evolving very fast.
+
+6
+00:00:12,800 --> 00:00:15,503
+Many people worry that AI will replace human jobs,
+
+7
+00:00:16,140 --> 00:00:17,820
+but the more realistic view is
+
+8
+00:00:17,920 --> 00:00:20,153
+that AI will become a new tool of production.
+
+9
+00:00:20,740 --> 00:00:21,663
+Alright.
+
+10
+00:00:21,500 --> 00:00:22,885
+Thank you all for listening.
+
+11
+00:00:23,040 --> 00:00:25,368
+See you next episode.
