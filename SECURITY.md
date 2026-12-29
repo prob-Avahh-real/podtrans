@@ -23,13 +23,20 @@ machine as the trust boundary. Do not bind it to a public interface
 Hardened surfaces (audit pass, 2026-12):
 
 - Uploads are capped (`MAX_UPLOAD_BYTES`, 500 MiB) and rejected before the
-  whole body is buffered; rejected uploads leave no job directory behind.
-- `window_sec` / `window_overlap_sec` are validated (> 0, overlap < window).
-- Glossary terms and translations are length-capped.
+  whole body is buffered; empty uploads are rejected; rejected uploads leave
+  no job directory behind.
+- Active jobs are capped (`MAX_ACTIVE_JOBS`); excess submissions return 429.
+- `window_sec` must be > 0; `window_overlap_sec` must be >= 0 and < window.
+- Glossary terms and translations are length-capped; glossary language keys
+  must be in the supported language allowlist. Glossary writes are atomic.
 - Artifact downloads resolve the path and require it to stay inside the job
   directory (blocks `../` escape via a tampered state file).
 - Per-job configs are deep-copied — concurrent jobs cannot race on shared
   window settings.
+- Interrupted jobs recover on startup when the upload is still on disk;
+  otherwise they fail with an observable restart reason.
+- Agent `inspect_audio` / `transcribe` only accept the session audio path.
+- Cache keys must be SHA-256 hex; other keys are treated as misses.
 - All subprocess calls use argument lists (no shell), inspect return codes,
   and raise structured `AudioError` / `BackendError` instead of silent
   fallbacks.
@@ -39,13 +46,12 @@ Hardened surfaces (audit pass, 2026-12):
 
 ## Dependencies
 
-Audited with `pip-audit` (OSV): zero known vulnerabilities in the declared
-dependency set at the time of the last audit. CI runs tests on every push;
-`pip-audit` can be run locally with:
+CI runs `pip-audit` against the installed environment on every push.
+Re-run locally with:
 
 ```bash
 pip install pip-audit
-pip-audit
+pip-audit --skip-editable
 ```
 
 ## Integrity & signatures

@@ -15,8 +15,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 from pathlib import Path
+
+_KEY_RE = re.compile(r"^[a-f0-9]{64}$")
 
 
 def make_translate_key(
@@ -69,6 +72,9 @@ class Cache:
         self.misses = 0
         self.saves = 0
 
+    def _valid_key(self, key: str) -> bool:
+        return bool(_KEY_RE.match(key))
+
     def _key_dir(self, key: str) -> Path:
         assert self.root is not None
         d = self.root / key[:2]
@@ -77,7 +83,7 @@ class Cache:
 
     # -- text values (translations) ------------------------------------
     def get_text(self, key: str) -> str | None:
-        if self.root is None:
+        if self.root is None or not self._valid_key(key):
             self.misses += 1
             return None
         path = self.root / key[:2] / f"{key}.txt"
@@ -93,7 +99,7 @@ class Cache:
         return None
 
     def put_text(self, key: str, value: str) -> None:
-        if self.root is None:
+        if self.root is None or not self._valid_key(key):
             return
         d = self._key_dir(key)
         tmp = d / f"{key}.tmp"
@@ -103,7 +109,7 @@ class Cache:
 
     # -- audio values (tts wav + duration sidecar) ----------------------
     def get_audio(self, key: str) -> tuple[str, float] | None:
-        if self.root is None:
+        if self.root is None or not self._valid_key(key):
             self.misses += 1
             return None
         wav = self.root / key[:2] / f"{key}.wav"
@@ -120,11 +126,15 @@ class Cache:
         return None
 
     def put_audio(self, key: str, wav_path: str, dur: float) -> None:
-        if self.root is None:
+        if self.root is None or not self._valid_key(key):
             return
         d = self._key_dir(key)
-        shutil.copyfile(wav_path, d / f"{key}.wav")
-        (d / f"{key}.dur").write_text(f"{dur:.4f}", encoding="utf-8")
+        tmp_wav = d / f"{key}.wav.tmp"
+        tmp_dur = d / f"{key}.dur.tmp"
+        shutil.copyfile(wav_path, tmp_wav)
+        tmp_dur.write_text(f"{dur:.4f}", encoding="utf-8")
+        tmp_wav.replace(d / f"{key}.wav")
+        tmp_dur.replace(d / f"{key}.dur")
         self.saves += 1
 
     def stats(self) -> dict[str, int]:

@@ -380,15 +380,15 @@ class Pipeline:
             if not res.ok:
                 result.ok, result.reason = False, res.reason
                 return result
-            res = self.synthesize_lang(spec, transcript.segments, lang_dir)
-            result.step(f"tts:{spec.code}", res[0])
-            if not res[0].ok:
-                result.ok, result.reason = False, res[0].reason
+            synth = self.synthesize_lang(spec, transcript.segments, lang_dir)
+            result.step(f"tts:{spec.code}", synth[0])
+            if not synth[0].ok:
+                result.ok, result.reason = False, synth[0].reason
                 return result
-            durations = res[1]
-            seg_wavs = res[2]
+            durations = synth[1]
+            seg_wavs = synth[2]
             if durations is None or seg_wavs is None:
-                result.ok, result.reason = False, res[0].reason
+                result.ok, result.reason = False, synth[0].reason
                 return result
             res, artifacts = self.assemble_lang(
                 spec, transcript, durations, seg_wavs, lang_dir, accomp=accomp,
@@ -448,7 +448,7 @@ class Pipeline:
                 overlap_sec=self.cfg.window_overlap_sec,
             ),
         )
-        agg = {
+        agg: dict[str, dict[str, list]] = {
             spec.code: {"wavs": [], "cues": [], "rows": []} for spec in specs
         }
         asr_src, accomp = self._maybe_separate(audio_path, result)
@@ -511,14 +511,14 @@ class Pipeline:
                 if not res.ok:
                     result.ok, result.reason = False, res.reason
                     return result
-                res = self.synthesize_lang(spec, tr.segments, lang_dir)
-                result.step(f"tts:{spec.code}:w{wi}", res[0])
-                if not res[0].ok:
-                    result.ok, result.reason = False, res[0].reason
+                synth = self.synthesize_lang(spec, tr.segments, lang_dir)
+                result.step(f"tts:{spec.code}:w{wi}", synth[0])
+                if not synth[0].ok:
+                    result.ok, result.reason = False, synth[0].reason
                     return result
-                durations, seg_wavs = res[1], res[2]
+                durations, seg_wavs = synth[1], synth[2]
                 if durations is None or seg_wavs is None:
-                    result.ok, result.reason = False, res[0].reason
+                    result.ok, result.reason = False, synth[0].reason
                     return result
                 res, art = self.assemble_lang(
                     spec, tr, durations, seg_wavs, lang_dir,

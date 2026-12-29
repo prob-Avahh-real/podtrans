@@ -20,7 +20,7 @@ def _parse_langs(value: str) -> list[str]:
 
 
 def _parse_voices(value: str | None) -> dict[str, str]:
-    out = {}
+    out: dict[str, str] = {}
     if not value:
         return out
     for pair in value.split(","):
@@ -134,7 +134,7 @@ def _cfg_for(args) -> Config:
     if getattr(args, "window_sec", None):
         cfg.window_sec = args.window_sec
         cfg.window_force = True
-    if getattr(args, "window_overlap", None):
+    if getattr(args, "window_overlap", None) is not None:
         cfg.window_overlap_sec = args.window_overlap
     return cfg
 
@@ -163,10 +163,10 @@ def cmd_run(args) -> int:
         result = run_agent(cfg, audio, specs, work_dir)
         if result.degraded:
             print(f"[degraded] {result.reason}", file=sys.stderr)
-        for step in result.steps:
-            ok = step.get("ok")
-            extra = step.get("reason") or step.get("summary") or ""
-            print(f"  [{('ok' if ok else 'FAIL')}] {step.get('tool')} {extra}")
+        for agent_step in result.steps:
+            ok = agent_step.get("ok")
+            extra = agent_step.get("reason") or agent_step.get("summary") or ""
+            print(f"  [{('ok' if ok else 'FAIL')}] {agent_step.get('tool')} {extra}")
         _print_verify(result.verify)
         if not result.ok:
             print(f"error: {result.reason}", file=sys.stderr)
@@ -178,9 +178,9 @@ def cmd_run(args) -> int:
 
     pipe = Pipeline(cfg, work_dir)
     pres = pipe.run(audio, specs)
-    for step in pres.steps:
-        mark = "ok" if step.ok else "FAIL"
-        print(f"  [{mark}] {step.data.get('step')} {step.reason}")
+    for pipe_step in pres.steps:
+        mark = "ok" if pipe_step.ok else "FAIL"
+        print(f"  [{mark}] {pipe_step.data.get('step')} {pipe_step.reason}")
     if not pres.ok:
         print(f"error: {pres.reason}", file=sys.stderr)
         return 2

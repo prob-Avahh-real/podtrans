@@ -240,3 +240,62 @@ def test_concurrent_jobs_get_isolated_cfg(api):
     assert sorted(ws for ws, _ in seen) == [60.0, 120.0]
     assert all(force for _, force in seen)
     assert cfg.window_sec == 600.0, "shared config must stay untouched"
+
+
+def test_empty_upload_rejected(api):
+    _, jobs_root, _, _, client = api
+    r = client.post(
+        "/jobs",
+        files={"file": ("ep.mp3", b"", "audio/mpeg")},
+        data={"langs": "en"},
+    )
+    assert r.status_code == 400
+    assert list(jobs_root.iterdir()) == []
+
+
+def test_zero_overlap_accepted(api):
+    _, _, _, _, client = api
+    r = client.post(
+        "/jobs",
+        files={"file": ("ep.mp3", b"x", "audio/mpeg")},
+        data={"langs": "en", "window_sec": "10", "window_overlap_sec": "0"},
+    )
+    assert r.status_code == 202
+    _wait_done(client, r.json()["job_id"])
+
+
+def test_interrupted_job_recovers_when_upload_survives(tmp_path):
+    jobs_root = tmp_path / "jobs"
+    store = JobStore(jobs_root)
+    job_id = store.create("ep.mp3")
+    (jobs_root / job_id / "input.bin").write_bytes(b"fake-audio")
+    store.write(job_id, {
+        "status": "running",
+        "source_name": "ep.mp3",
+        "reason": None,
+        "artifacts": {},
+        "langs": ["en"],
+    })
+    cfg = Config()
+    client = TestClient(make_app(_fake_runner, jobs_root, cfg))
+    state = _wait_done(client, job_id)
+    assert state["status"] == "done"
+    assert "en" in state["artifacts"]
+
+
+def test_interrupted_job_fails_without_upload(tmp_path):
+    jobs_root = tmp_path / "jobs"
+    store = JobStore(jobs_root)
+    job_id = store.create("ep.mp3")
+    store.write(job_id, {
+        "status": "running",
+        "source_name": "ep.mp3",
+        "reason": None,
+        "artifacts": {},
+        "langs": ["en"],
+    })
+    cfg = Config()
+    client = TestClient(make_app(_fake_runner, jobs_root, cfg))
+    state = client.get(f"/jobs/{job_id}").json()
+    assert state["status"] == "failed"
+    assert "restart" in (state.get("reason") or "")

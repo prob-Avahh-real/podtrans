@@ -64,6 +64,12 @@ def plan_windows(
                 keep_max=length if is_last else length - overlap_sec,
             )
         )
+        # Stop after the covering window. Incrementing `start` past a last
+        # window whose end equals `duration` used to emit a sliver tail when
+        # MP3 encoder padding made probe_duration a few dozen ms long
+        # (e.g. 12.048s for a 12s file) — ffmpeg then wrote a 0-frame WAV.
+        if is_last:
+            break
         start += window_sec - overlap_sec
         index += 1
     return windows

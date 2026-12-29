@@ -18,12 +18,17 @@ def test_coerces_integer():
 
 def test_missing_required_raises():
     with pytest.raises(TypeError):
-        filter_arguments("translate_chunk", {})  # lang is the only required arg
+        filter_arguments("finalize", {})  # summary is required
 
 
 def test_optional_chunk_index_ok():
     out = filter_arguments("translate_chunk", {"lang": "en"})
     assert out == {"lang": "en"}
+
+
+def test_translate_chunk_all_optional():
+    out = filter_arguments("translate_chunk", {})
+    assert out == {}
 
 
 def test_uncoercible_raises():

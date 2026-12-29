@@ -110,6 +110,7 @@ def fakes(monkeypatch):
 def test_agent_loop_success(tmp_path, fakes):
     cfg = Config()
     cfg.with_langs(["en"])
+    cfg.cache_dir = str(tmp_path / "cache")
     cfg.max_chunk_chars = 1200  # both segments in one chunk
     audio = str(tmp_path / "audio.mp3")
     subprocess.run(
@@ -148,6 +149,7 @@ def test_brain_failure_degrades(tmp_path, monkeypatch):
     monkeypatch.setattr(tools_mod.registry, "create_tts", lambda kind, cfg: FakeTts(cfg))
     cfg = Config()
     cfg.with_langs(["en"])
+    cfg.cache_dir = str(tmp_path / "cache")
     # real audio file so the degraded deterministic pipeline can inspect it
     audio = str(tmp_path / "audio.mp3")
     subprocess.run(
@@ -182,6 +184,7 @@ def test_long_audio_degrades_to_windowed_pipeline(tmp_path, monkeypatch):
     monkeypatch.setattr(tools_mod.registry, "create_tts", lambda kind, cfg: FakeTts(cfg))
     cfg = Config()
     cfg.with_langs(["en"])
+    cfg.cache_dir = str(tmp_path / "cache")
     cfg.window_auto_min_sec = 5.0   # below the 6s input -> must degrade
     cfg.window_sec = 3.0
     cfg.window_overlap_sec = 0.5
@@ -196,3 +199,24 @@ def test_long_audio_degrades_to_windowed_pipeline(tmp_path, monkeypatch):
     assert "window_auto_min_sec" in res.reason
     assert res.ok
     assert res.artifacts["en"]["audio"].endswith("podcast.en.mp3")
+
+
+def test_agent_rejects_foreign_audio_path(tmp_path, fakes):
+    """Tool calls must not follow an LLM-supplied path off the session file."""
+    cfg = Config()
+    cfg.with_langs(["en"])
+    cfg.cache_dir = str(tmp_path / "cache")
+    audio = str(tmp_path / "audio.mp3")
+    subprocess.run(
+        ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i",
+         "anullsrc=r=24000:cl=mono", "-t", "6.0", "-f", "mp3", audio],
+        check=True,
+    )
+    from podtrans.agent.tools import ToolSession
+
+    session = ToolSession(cfg, audio, cfg.langs, str(tmp_path / "work"))
+    out = session.t_inspect_audio("/etc/passwd")
+    assert out["ok"] is False
+    assert "session audio" in out["reason"]
+    out = session.t_transcribe(str(tmp_path / "other.mp3"))
+    assert out["ok"] is False

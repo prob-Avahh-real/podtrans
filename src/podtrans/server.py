@@ -2,16 +2,19 @@
 
 Jobs run in a background thread pool; state is persisted per-job on disk
 (`jobs_root/<job_id>/state.json`) so status survives server restarts.
-`runner` is injected so tests can swap in a fake while production uses the
-deterministic Pipeline. FastAPI is imported lazily: the core package never
-depends on it (install with `pip install podtrans[server]`).
+Interrupted `queued`/`running` jobs are recovered on startup when the upload
+is still on disk. `runner` is injected so tests can swap in a fake while
+production uses the deterministic Pipeline. FastAPI is imported lazily: the
+core package never depends on it (install with `pip install podtrans[server]`).
 """
+import copy
 import json
 import re
 import shutil
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 
 from podtrans.config import LANG_NAMES, Config
@@ -19,10 +22,13 @@ from podtrans.config import LANG_NAMES, Config
 JOB_ID_RE = re.compile(r"^[a-f0-9]{12}$")
 ARTIFACT_KINDS = {"audio", "srt", "transcript"}
 QUEUE_SIZE = 2
+MAX_ACTIVE_JOBS = 32
 MAX_UPLOAD_BYTES = 500 * 1024 * 1024  # reject larger uploads before they hit disk
 MAX_GLOSSARY_TERMS = 1000
 MAX_TERM_LEN = 200
 MAX_GLOSS_LEN = 500
+MAX_SOURCE_NAME_LEN = 255
+_CREATE_ATTEMPTS = 8
 
 
 # -- job state on disk ------------------------------------------------------
@@ -34,19 +40,28 @@ class JobStore:
         self.root.mkdir(parents=True, exist_ok=True)
 
     def create(self, source_name: str) -> str:
-        job_id = uuid.uuid4().hex[:12]
-        (self.root / job_id).mkdir(parents=True)
-        self.write(
-            job_id,
-            {
-                "status": "queued",
-                "source_name": source_name,
-                "created_at": _now_iso(),
-                "reason": None,
-                "artifacts": {},
-            },
-        )
-        return job_id
+        last_err: Exception | None = None
+        for _ in range(_CREATE_ATTEMPTS):
+            job_id = uuid.uuid4().hex[:12]
+            job_dir = self.root / job_id
+            try:
+                job_dir.mkdir(parents=False, exist_ok=False)
+            except FileExistsError as e:
+                last_err = e
+                continue
+            self.write(
+                job_id,
+                {
+                    "status": "queued",
+                    "source_name": source_name[:MAX_SOURCE_NAME_LEN],
+                    "created_at": _now_iso(),
+                    "reason": None,
+                    "artifacts": {},
+                    "langs": [],
+                },
+            )
+            return job_id
+        raise RuntimeError(f"could not allocate a unique job id: {last_err}")
 
     def dir(self, job_id: str) -> Path:
         return self.root / job_id
@@ -64,22 +79,28 @@ class JobStore:
         if not path.exists():
             return None
         try:
-            return json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             return None
+        return data if isinstance(data, dict) else None
+
+    def iter_ids(self) -> list[str]:
+        if not self.root.exists():
+            return []
+        return [
+            child.name
+            for child in self.root.iterdir()
+            if child.is_dir() and JOB_ID_RE.match(child.name)
+        ]
 
 
 def _now_iso() -> str:
-    from datetime import datetime
-
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 # -- production runner ------------------------------------------------------
 def run_job(audio_path: str, langs: list[str], job_dir: Path, cfg: Config) -> dict:
     """Deterministic pipeline as the server worker. Returns the state dict."""
-    import copy
-
     from podtrans.pipeline import Pipeline
 
     # workers share the server's Config; with_langs mutates, so copy per job
@@ -120,6 +141,8 @@ def make_app(runner, jobs_root: str | Path, cfg: Config):
             out = runner(audio_path, langs, store.dir(job_id), job_cfg)
         except Exception as e:  # worker boundary: any failure is observable  # noqa: BLE001 — audited: wrapped in StepResult/BackendError
             out = {"status": "failed", "reason": f"{type(e).__name__}: {e}"}
+        if not isinstance(out, dict):
+            out = {"status": "failed", "reason": "runner returned a non-dict result"}
         state.update(out)
         store.write(job_id, state)
         try:
@@ -130,7 +153,59 @@ def make_app(runner, jobs_root: str | Path, cfg: Config):
     def _submit(audio_path: str, langs: list[str], job_id: str, job_cfg: Config):
         executor.submit(_worker, job_id, audio_path, langs, job_cfg)
 
-    app = FastAPI(title="podtrans", version="0.1.0")
+    def _active_jobs() -> int:
+        n = 0
+        for job_id in store.iter_ids():
+            state = store.read(job_id)
+            if state and state.get("status") in ("queued", "running"):
+                n += 1
+        return n
+
+    def _job_cfg_from_state(state: dict) -> Config:
+        job_cfg = copy.deepcopy(cfg)
+        window_sec = state.get("window_sec")
+        window_overlap_sec = state.get("window_overlap_sec")
+        if window_sec is not None:
+            job_cfg.window_sec = float(window_sec)
+            job_cfg.window_force = True
+        if window_overlap_sec is not None:
+            job_cfg.window_overlap_sec = float(window_overlap_sec)
+        return job_cfg
+
+    def _recover_interrupted() -> None:
+        """Re-queue jobs whose upload survived a restart; fail the rest."""
+        for job_id in store.iter_ids():
+            state = store.read(job_id)
+            if not state or state.get("status") not in ("queued", "running"):
+                continue
+            audio = store.dir(job_id) / "input.bin"
+            langs = state.get("langs") or []
+            if (
+                not audio.is_file()
+                or audio.stat().st_size == 0
+                or not isinstance(langs, list)
+                or not langs
+            ):
+                state["status"] = "failed"
+                state["reason"] = "interrupted by server restart"
+                store.write(job_id, state)
+                continue
+            state["status"] = "queued"
+            state["reason"] = None
+            store.write(job_id, state)
+            _submit(str(audio), [str(c) for c in langs], job_id, _job_cfg_from_state(state))
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        yield
+        executor.shutdown(wait=False, cancel_futures=True)
+
+    app = FastAPI(title="podtrans", version="0.1.0", lifespan=lifespan)
+    app.state.executor = executor
+    app.state.store = store
+    # Recover immediately so a process that never entered the ASGI lifespan
+    # (plain TestClient construction, scripts) still resumes interrupted jobs.
+    _recover_interrupted()
 
     @app.post("/jobs")
     async def create_job(
@@ -140,6 +215,14 @@ def make_app(runner, jobs_root: str | Path, cfg: Config):
         window_overlap_sec: float | None = Form(default=None),
     ):
         codes = [c.strip() for c in langs.split(",") if c.strip()]
+        # preserve order, drop duplicates so a repeated code is not billed twice
+        seen: set[str] = set()
+        uniq: list[str] = []
+        for code in codes:
+            if code not in seen:
+                seen.add(code)
+                uniq.append(code)
+        codes = uniq
         if not codes:
             raise HTTPException(400, "langs: at least one language code required")
         bad = [c for c in codes if c not in allowed_langs]
@@ -147,14 +230,16 @@ def make_app(runner, jobs_root: str | Path, cfg: Config):
             raise HTTPException(422, f"unsupported language(s): {', '.join(bad)}")
         if window_sec is not None and window_sec <= 0:
             raise HTTPException(422, "window_sec must be > 0")
-        if window_overlap_sec is not None and window_overlap_sec <= 0:
-            raise HTTPException(422, "window_overlap_sec must be > 0")
+        if window_overlap_sec is not None and window_overlap_sec < 0:
+            raise HTTPException(422, "window_overlap_sec must be >= 0")
+        effective_window = window_sec if window_sec is not None else cfg.window_sec
         if (
-            window_sec is not None
-            and window_overlap_sec is not None
-            and window_overlap_sec >= window_sec
+            window_overlap_sec is not None
+            and window_overlap_sec >= effective_window
         ):
             raise HTTPException(422, "window_overlap_sec must be < window_sec")
+        if _active_jobs() >= MAX_ACTIVE_JOBS:
+            raise HTTPException(429, f"too many active jobs (max {MAX_ACTIVE_JOBS})")
         job_id = store.create(file.filename or "audio.bin")
         audio_path = store.dir(job_id) / "input.bin"
         total = 0
@@ -167,19 +252,24 @@ def make_app(runner, jobs_root: str | Path, cfg: Config):
                             413, f"upload exceeds {MAX_UPLOAD_BYTES} bytes"
                         )
                     f.write(chunk)
+            if total == 0:
+                raise HTTPException(400, "empty upload")
         except Exception:
             audio_path.unlink(missing_ok=True)
             shutil.rmtree(store.dir(job_id), ignore_errors=True)
             raise
         # per-job config: window params must not race on the shared cfg
-        import copy
-
         job_cfg = copy.deepcopy(cfg)
+        state = store.read(job_id) or {}
+        state["langs"] = codes
         if window_sec is not None:
             job_cfg.window_sec = window_sec
             job_cfg.window_force = True
+            state["window_sec"] = window_sec
         if window_overlap_sec is not None:
             job_cfg.window_overlap_sec = window_overlap_sec
+            state["window_overlap_sec"] = window_overlap_sec
+        store.write(job_id, state)
         _submit(str(audio_path), codes, job_id, job_cfg)
         return JSONResponse(
             {"job_id": job_id, "status": "queued"}, status_code=202
@@ -234,7 +324,11 @@ def make_app(runner, jobs_root: str | Path, cfg: Config):
                 raise HTTPException(422, f"term {raw_term!r}: value must be a mapping")
             clean = {}
             for k, v in per_lang.items():
-                if not isinstance(k, str) or len(str(v)) > MAX_GLOSS_LEN:
+                if (
+                    not isinstance(k, str)
+                    or k not in allowed_langs
+                    or len(str(v)) > MAX_GLOSS_LEN
+                ):
                     raise HTTPException(422, f"term {raw_term!r}: invalid translation")
                 clean[str(k)] = str(v)
             # store under the stripped key so " AI " and "AI" merge

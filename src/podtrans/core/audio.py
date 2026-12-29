@@ -18,6 +18,18 @@ class AudioError(Exception):
         super().__init__(reason)
 
 
+def _wav_duration(path: str) -> float | None:
+    """Duration from a PCM WAV header. None if the file is not a readable WAV."""
+    try:
+        with wave.open(path, "rb") as wav:
+            rate = wav.getframerate()
+            if rate <= 0:
+                return None
+            return wav.getnframes() / float(rate)
+    except (wave.Error, EOFError, OSError):
+        return None
+
+
 def probe_duration(path: str) -> float:
     try:
         out = subprocess.run(  # noqa: PLW1510 — audited: wrapped in StepResult/BackendError
@@ -31,10 +43,19 @@ def probe_duration(path: str) -> float:
         raise AudioError(f"ffprobe failed: {e}") from e
     if out.returncode != 0:
         raise AudioError(f"ffprobe failed on {path}: {out.stderr.strip()[:200]}")
+    raw = out.stdout.strip()
     try:
-        return float(out.stdout.strip())
-    except ValueError as e:
-        raise AudioError(f"ffprobe output unparseable for {path}") from e
+        dur = float(raw)
+    except ValueError:
+        dur = None
+    # Empty / sliver WAVs (0 frames) make ffprobe print "N/A". Fall back to
+    # the WAV header so callers see 0.0 instead of crashing.
+    if dur is None or raw in {"N/A", "nan", "NaN"}:
+        wav_dur = _wav_duration(path)
+        if wav_dur is not None:
+            return wav_dur
+        raise AudioError(f"ffprobe output unparseable for {path}")
+    return dur
 
 
 def _run_ffmpeg(args: list[str], reason: str) -> None:

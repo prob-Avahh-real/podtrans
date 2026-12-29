@@ -40,6 +40,24 @@ def test_assemble_timeline_accepts_last_valid_placement(tmp_path):
     assert out.endswith("out.wav")
 
 
+def test_probe_duration_empty_wav_is_zero(tmp_path):
+    """0-frame WAV makes ffprobe print N/A; probe_duration must return 0.0."""
+    import shutil
+    import wave
+
+    if shutil.which("ffprobe") is None:
+        pytest.skip("ffprobe required")
+    path = tmp_path / "empty.wav"
+    with wave.open(str(path), "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(24000)
+        wav.writeframes(b"")
+    from podtrans.core.audio import probe_duration
+
+    assert probe_duration(str(path)) == 0.0
+
+
 def test_transcript_rows_escape_pipe(tmp_path):
     """Markdown table cells must escape literal '|' (py3.11-compatible: the
     escape string lives outside the f-string replacement field)."""
