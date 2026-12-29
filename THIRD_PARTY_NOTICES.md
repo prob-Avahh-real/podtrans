@@ -23,6 +23,16 @@ podtrans core itself is Apache-2.0.
 | httpx | BSD-3-Clause |
 | python-multipart | Apache-2.0 |
 
+## Cluster extras (`podtrans[redis]` / `podtrans[s3]` / `podtrans[cluster]`)
+
+Default cluster mode uses only the Python stdlib (SQLite WAL + local files).
+These extras are optional production adapters and are lazy-imported.
+
+| Extra | Package | License |
+|---|---|---|
+| `redis` | redis | MIT |
+| `s3` | boto3 | Apache-2.0 |
+
 ## Optional extras
 
 | Extra | Package | License | Note |

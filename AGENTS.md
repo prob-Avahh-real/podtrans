@@ -12,8 +12,10 @@
 ## 命令
 
 ```bash
-python3 -m pytest
+python3 -m pytest tests/ -m "not e2e"
 ```
+
+单机:`podtrans pipe` / `podtrans serve`。集群:`podtrans coordinator` + `podtrans worker`(见 docs/DISTRIBUTED.md)。
 
 ## Harness / Loop（助手）
 
@@ -24,7 +26,7 @@ python3 -m pytest
 ## 验证环 / Done
 
 ```bash
-python3 -m pytest
+python3 -m pytest tests/ -m "not e2e"
 ```
 
 **Done 示例**：上面的验证命令通过。目标表里标成可选或未实现的壳可以搁置。

@@ -1,0 +1,13 @@
+.venv/
+.git/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+out/
+demo_*/
+dist/
+build/
+.podtrans-jobs/
+.podtrans-cluster/
+tests/data/
+docs/assets/

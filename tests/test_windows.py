@@ -49,6 +49,15 @@ def test_no_gap_between_keep_ranges():
         assert b.keep_min == 0.0
 
 
+def test_encoder_padding_does_not_emit_sliver_tail():
+    # 12.048s is typical MP3 padding on a 12s source; hop=4s would otherwise
+    # start a 0.048s remainder window after the last covering window.
+    wins = plan_windows(12.048, 5.0, 1.0)
+    assert len(wins) == 3
+    assert wins[-1].end == pytest.approx(12.048)
+    assert wins[-1].length > 1.0
+
+
 def test_bad_params_raise():
     with pytest.raises(ValueError):
         plan_windows(100.0, 0.0, 5.0)
