@@ -25,3 +25,11 @@
 - [x] **OpenAI-compatible ASR**:`asr_backend: openai`(任意 OpenAI 兼容 `/audio/transcriptions`,verbose_json 分段);fake client 单测;失败可观测 — test_asr_openai.py 4 例(verbose_json 分段映射/模型覆盖/dict 响应兼容/空输出 empty 标记/API 失败含端点信息)
 - [x] **说话人分离/音乐保留**:可选人声轨分离(Demucs)+ 伴奏回混;依赖未装时明确报错不静默;实测小样本输出与源等长 — 真实 htdemucs 实测 5s 样本 vocals/accomp 与源等长(±0.01s);分离失败使 run 失败(不静默降级);窗口化下伴奏按窗口切片混入,静音窗保留伴奏
 - [x] 测试:缓存/新后端单测,全量绿 — 79 passed(非 e2e,含 piper 5 + openai asr 4 + separate 6 + cache 8;e2e 1 默认 skip)
+
+## M4 分布式集群(已完成)
+验收标准(可机器/清单判定):
+- [x] **控制面/数据面**:`podtrans coordinator` + `podtrans worker`;`pipe`/`serve` 保持兼容
+- [x] **DAG 扇出/扇入**:切窗 → 并行 ASR → 并行翻译/TTS → 按语言 assemble 屏障
+- [x] **租约/心跳/fencing/DLQ/Idempotency-Key**:SQLite WAL 默认实现;过期回收;过期 token 拒绝
+- [x] **可观测性**:JSON 日志关联 ID、`/healthz` `/readyz` `/metrics`、`/cluster/workers`、`/jobs/{id}/dag`
+- [x] **测试**:多 worker 集成 + 崩溃 failover + 僵尸 fencing + 幂等提交 + DLQ;非 e2e 全绿

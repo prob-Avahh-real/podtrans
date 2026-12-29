@@ -87,6 +87,42 @@ def _build_parser() -> argparse.ArgumentParser:
                          help="job state + artifacts root (default: .podtrans-jobs)")
     p_serve.set_defaults(func=cmd_serve)
 
+    p_coord = sub.add_parser(
+        "coordinator",
+        help="start the distributed coordinator (HTTP API + DAG scheduler)",
+    )
+    p_coord.add_argument("--config")
+    p_coord.add_argument("--host", default="127.0.0.1")
+    p_coord.add_argument("--port", type=int, default=8100)
+    p_coord.add_argument(
+        "--cluster-dir",
+        default=".podtrans-cluster",
+        help="shared cluster root: SQLite WAL + artifacts (default: .podtrans-cluster)",
+    )
+    p_coord.add_argument("--lease-ttl", type=float, default=15.0)
+    p_coord.add_argument(
+        "--cluster-token",
+        default="",
+        help="optional shared secret for /internal worker RPCs",
+    )
+    p_coord.set_defaults(func=cmd_coordinator)
+
+    p_worker = sub.add_parser(
+        "worker",
+        help="start a stateless cluster worker (claims DAG shards)",
+    )
+    p_worker.add_argument("--config")
+    p_worker.add_argument(
+        "--coordinator",
+        default="",
+        help="coordinator URL (HTTP). Empty = claim directly from --cluster-dir SQLite",
+    )
+    p_worker.add_argument("--cluster-dir", default=".podtrans-cluster")
+    p_worker.add_argument("--worker-id", default="")
+    p_worker.add_argument("--lease-ttl", type=float, default=15.0)
+    p_worker.add_argument("--cluster-token", default="")
+    p_worker.set_defaults(func=cmd_worker)
+
     p_pv = sub.add_parser(
         "piper-voice",
         help="download a piper voice (.onnx+.json) for tts_backend=piper",
@@ -346,6 +382,84 @@ def cmd_serve(args) -> int:
     print(f"podtrans API on http://{args.host}:{args.port} "
           f"(jobs: {args.jobs_dir})")
     run_server(cfg, host=args.host, port=args.port, jobs_root=args.jobs_dir)
+    return 0
+
+
+def cmd_coordinator(args) -> int:
+    try:
+        from podtrans.cluster.coordinator import run_coordinator
+    except ImportError:
+        print(
+            "error: coordinator needs extra deps: pip install 'podtrans[server]'",
+            file=sys.stderr,
+        )
+        return 1
+    cfg = load_config(args.config, langs=None)
+    print(
+        f"podtrans coordinator on http://{args.host}:{args.port} "
+        f"(cluster: {args.cluster_dir})"
+    )
+    run_coordinator(
+        cfg,
+        host=args.host,
+        port=args.port,
+        cluster_dir=args.cluster_dir,
+        lease_ttl=args.lease_ttl,
+        cluster_token=args.cluster_token,
+    )
+    return 0
+
+
+def cmd_worker(args) -> int:
+    cfg = load_config(args.config, langs=None)
+    worker_id = args.worker_id or None
+    if args.coordinator:
+        try:
+            from podtrans.cluster.remote_worker import RemoteWorker
+        except ImportError:
+            print(
+                "error: HTTP worker needs extra deps: pip install 'podtrans[server]'",
+                file=sys.stderr,
+            )
+            return 1
+        print(
+            f"podtrans worker {worker_id or '(auto)'} -> {args.coordinator} "
+            f"(cluster: {args.cluster_dir})"
+        )
+        worker = RemoteWorker(
+            args.coordinator,
+            args.cluster_dir,
+            cfg,
+            worker_id=worker_id,
+            token=args.cluster_token,
+            lease_ttl=args.lease_ttl,
+        )
+        try:
+            worker.run_forever()
+        except KeyboardInterrupt:
+            worker.stop()
+        return 0
+
+    from podtrans.cluster.artifacts import LocalArtifactStore
+    from podtrans.cluster.sqlite_store import SqliteClusterStore
+    from podtrans.cluster.worker import Worker
+
+    store = SqliteClusterStore(Path(args.cluster_dir) / "cluster.db")
+    artifacts = LocalArtifactStore(Path(args.cluster_dir) / "jobs")
+    worker = Worker(
+        store,
+        artifacts,
+        cfg,
+        worker_id=worker_id,
+        lease_ttl=args.lease_ttl,
+    )
+    print(
+        f"podtrans worker {worker.worker_id} claiming from {args.cluster_dir}"
+    )
+    try:
+        worker.run_forever()
+    except KeyboardInterrupt:
+        worker.stop()
     return 0
 
 

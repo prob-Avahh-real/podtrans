@@ -31,10 +31,27 @@ def probe_duration(path: str) -> float:
         raise AudioError(f"ffprobe failed: {e}") from e
     if out.returncode != 0:
         raise AudioError(f"ffprobe failed on {path}: {out.stderr.strip()[:200]}")
+    raw = out.stdout.strip()
     try:
-        return float(out.stdout.strip())
-    except ValueError as e:
-        raise AudioError(f"ffprobe output unparseable for {path}") from e
+        return float(raw)
+    except ValueError:
+        # Some tiny/odd WAVs report format duration as N/A; fall back to the
+        # PCM header so callers still get an observable length.
+        wav_dur = _wav_duration(path)
+        if wav_dur is not None:
+            return wav_dur
+        raise AudioError(f"ffprobe output unparseable for {path}") from None
+
+
+def _wav_duration(path: str) -> float | None:
+    try:
+        with wave.open(path, "rb") as w:
+            rate = w.getframerate()
+            if rate <= 0:
+                return None
+            return w.getnframes() / float(rate)
+    except (wave.Error, OSError, EOFError):
+        return None
 
 
 def _run_ffmpeg(args: list[str], reason: str) -> None:

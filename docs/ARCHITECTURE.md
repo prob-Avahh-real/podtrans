@@ -9,6 +9,13 @@ cli.py ──────────────── argparse 入口,exit 0|1
   │
   ├─ pipeline.py       确定性流程(收集→分类→变换→应用;无 LLM)
   │
+  ├─ cluster/          分布式控制面/数据面(coordinator + worker)
+  │    coordinator.py  HTTP API + DAG 调度 + 租约/心跳
+  │    worker.py       无状态 shard 执行
+  │    sqlite_store.py SQLite WAL 元数据/租约/缓存/DLQ
+  │    dag.py          确定性任务图
+  │    executor.py     复用 Pipeline 步骤执行单个 shard
+  │
   ├─ agent/            LLM 驱动工具循环
   │    loop.py         循环:chat→dispatch→observe,finalize 即停,agent_max_iter=20
   │    tools.py        ToolSession(状态)+ TOOL_SCHEMAS + filter_arguments + 系统提示词
@@ -30,6 +37,8 @@ cli.py ──────────────── argparse 入口,exit 0|1
 ```
 
 规则:上层依赖下层契约,不依赖私有细节;core 永不反向 import。
+`pipe` / `serve` 不经过 cluster;集群 worker 复用 Pipeline 步骤,不改单机语义。
+分布式状态机、fencing 与故障模式见 [DISTRIBUTED.md](DISTRIBUTED.md)。
 
 ## 数据流(确定性管线)
 

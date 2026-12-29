@@ -114,6 +114,24 @@ Agent 模式遇到长音频自动回退到窗口管线并在结果中标注 `deg
 .venv/bin/python -m podtrans glossary list --config config.yaml
 ```
 
+### 分布式集群(coordinator / worker)
+
+单机 `pipe` / `serve` 不变。要把长音频、多语言作业扇出到多进程:
+
+```bash
+.venv/bin/python -m pip install -e ".[server]"
+.venv/bin/python -m podtrans coordinator --port 8100 --cluster-dir .podtrans-cluster
+.venv/bin/python -m podtrans worker --coordinator http://127.0.0.1:8100 --cluster-dir .podtrans-cluster
+```
+
+作业 DAG:切窗 → 并行 ASR shard → 并行翻译/TTS shard → 按语言 assemble 屏障。租约 + 心跳 + 单调 fencing token;过期自动回收;重试耗尽进 DLQ。`POST /jobs` 支持 `Idempotency-Key`。详见 [docs/DISTRIBUTED.md](docs/DISTRIBUTED.md) 与 [docs/RUNBOOK.md](docs/RUNBOOK.md)。
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| GET | `/healthz` `/readyz` `/metrics` | 存活、就绪、Prometheus 指标 |
+| GET | `/cluster/workers` | worker 心跳 |
+| GET | `/jobs/{id}/dag` | DAG 任务状态与 DLQ |
+
 ### HTTP API(M2)
 
 ```bash
@@ -150,7 +168,7 @@ out/
 
 ## 架构
 
-`core`(纯逻辑、可单测)← `backends`(契约 + 注册表 + 适配器)← `pipeline`(确定性流程)/ `agent`(LLM 驱动工具循环)← `cli`。详见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+`core`(纯逻辑、可单测)← `backends`(契约 + 注册表 + 适配器)← `pipeline`(确定性流程)/ `agent`(LLM 驱动工具循环)← `cli`。集群模式在其上增加 `cluster`(coordinator 控制面 + worker 数据面)。详见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) 与 [docs/DISTRIBUTED.md](docs/DISTRIBUTED.md)。
 
 **扩展点**:新增翻译后端 / TTS 引擎 / ASR 引擎 = 加一个适配器文件 + 注册表一行,核心循环不动。
 

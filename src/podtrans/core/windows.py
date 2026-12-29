@@ -64,6 +64,11 @@ def plan_windows(
                 keep_max=length if is_last else length - overlap_sec,
             )
         )
+        if is_last:
+            # A remainder shorter than the hop (window - overlap) would
+            # otherwise spawn a sliver tail window after this last window
+            # already covers `duration` (common with MP3 encoder padding).
+            break
         start += window_sec - overlap_sec
         index += 1
     return windows

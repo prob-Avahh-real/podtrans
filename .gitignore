@@ -4,5 +4,8 @@ __pycache__/
 .pytest_cache/
 out/
 demo_*/
+.podtrans-jobs/
+.podtrans-cluster/
+.podtrans-s3-cache/
 dist/
 build/
