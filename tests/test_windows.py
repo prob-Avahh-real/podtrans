@@ -57,6 +57,14 @@ def test_bad_params_raise():
     assert plan_windows(0.0, 60.0, 10.0) == []
 
 
+def test_mp3_padding_does_not_emit_sliver_tail():
+    """12s MP3 often probes as ~12.048s; that must not create a 4th 48ms window."""
+    wins = plan_windows(12.048, 5.0, 1.0)
+    assert len(wins) == 3
+    assert wins[-1].end == pytest.approx(12.048)
+    assert all(w.length >= 1.0 for w in wins)
+
+
 def test_keep_segment_boundaries():
     win = plan_windows(100.0, 60.0, 10.0)[0]  # keep [0, 50)
     seg = lambda s: Segment(idx=0, start=s, end=s + 1, text="x")

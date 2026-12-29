@@ -7,6 +7,7 @@ agent ran — failures are observable, never disguised.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from podtrans.agent.brain import Brain, BrainError
@@ -69,7 +70,7 @@ def run_agent(
             cfg, audio_path, specs, work_dir, f"brain unavailable ({e.reason})"
         )
 
-    handler = {
+    handler: dict[str, Callable[..., dict]] = {
         "inspect_audio": session.t_inspect_audio,
         "transcribe": session.t_transcribe,
         "translate_chunk": session.t_translate_chunk,

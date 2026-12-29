@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import yaml
 
@@ -130,14 +131,28 @@ class Config:
             return {}
         with open(self.glossary_path, encoding="utf-8") as f:
             raw = yaml.safe_load(f) or {}
-        return raw
+        if not isinstance(raw, dict):
+            return {}
+        clean: dict[str, dict[str, str]] = {}
+        for term, per_lang in raw.items():
+            if not isinstance(term, str) or not isinstance(per_lang, dict):
+                continue
+            clean[term] = {
+                str(k): str(v) for k, v in per_lang.items() if isinstance(k, str)
+            }
+        return clean
 
     def save_glossary(self, data: dict[str, dict[str, str]]) -> None:
         """Persist the whole glossary to glossary_path (create if needed)."""
         if not self.glossary_path:
             raise ValueError("glossary_path not set; set it in config.yaml first")
-        with open(self.glossary_path, "w", encoding="utf-8") as f:
-            yaml.safe_dump(data, f, allow_unicode=True, sort_keys=False)
+        path = Path(self.glossary_path)
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(
+            yaml.safe_dump(data, allow_unicode=True, sort_keys=False),
+            encoding="utf-8",
+        )
+        tmp.replace(path)
 
 
 def default_glossary_text() -> str:

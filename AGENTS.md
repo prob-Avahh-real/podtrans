@@ -12,19 +12,23 @@
 ## 命令
 
 ```bash
-python3 -m pytest
+python3 -m pytest tests/ -m "not e2e"
+python3 -m ruff check src tests
+python3 -m mypy src/podtrans
 ```
 
 ## Harness / Loop（助手）
 
 - 遵循根 `/Users/skat/AGENTS.md` Harness + Loop
-- Guide = 本文件；Sensor = `python3 -m pytest`
+- Guide = 本文件；Sensor = `python3 -m pytest tests/ -m "not e2e"`
 - 同类失误第二次 → 规则或测试（棘轮）
 
 ## 验证环 / Done
 
 ```bash
-python3 -m pytest
+python3 -m pytest tests/ -m "not e2e"
+python3 -m ruff check src tests
+python3 -m mypy src/podtrans
 ```
 
 **Done 示例**：上面的验证命令通过。目标表里标成可选或未实现的壳可以搁置。

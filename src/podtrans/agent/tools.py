@@ -6,19 +6,27 @@ call and a pipeline step can never drift apart. Every tool returns
 """
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
+from typing import Any
 
 from podtrans.backends import registry
 from podtrans.backends.base import BackendError
 from podtrans.config import Config, LangSpec
 from podtrans.core.align import compute_placements
 from podtrans.core.audio import assemble_timeline, encode_mp3, probe_duration, to_wav
+from podtrans.core.cache import (
+    Cache,
+    default_cache_root,
+    make_translate_key,
+    make_tts_key,
+)
 from podtrans.core.chunks import chunk_segments, context_for
 from podtrans.core.models import Transcript
 from podtrans.core.srt import SrtCue, write_srt
 from podtrans.core.textnorm import normalize
 
-TOOL_SCHEMAS = [
+TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
@@ -55,10 +63,10 @@ TOOL_SCHEMAS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "lang": {"type": "string", "description": "Target language code"},
+                    "lang": {"type": "string", "description": "Target language code (optional; auto-advances)"},
                     "chunk_index": {"type": "integer", "description": "0-based chunk index (optional; auto-advances)"},
                 },
-                "required": ["lang"],
+                "required": [],
             },
         },
     },
@@ -134,6 +142,11 @@ class ToolSession:
         self._asr = None
         self._translate = None
         self._tts = None
+        cache_root: Path | None = None
+        if cfg.cache_enabled:
+            cache_root = Path(cfg.cache_dir) if cfg.cache_dir else default_cache_root()
+        self.t_cache = Cache(cache_root, "translate")
+        self.a_cache = Cache(cache_root, "tts")
 
     # ---- backend accessors (lazy) --------------------------------------
     def asr(self):
@@ -166,16 +179,42 @@ class ToolSession:
         the shared Segment.translation, which a later language overwrites)."""
         return self.translated.get(lang, {}).get(idx, "")
 
-    def t_inspect_audio(self, path: str | None = None) -> dict:
-        path = path or self.audio_path
+    def _bound_audio_path(self, path: str | None) -> tuple[str | None, dict | None]:
+        """Confine inspect/transcribe to the session audio file.
+
+        The LLM can emit arbitrary `path` values; following them would let a
+        prompt-injected tool call read files outside the job.
+        """
+        candidate = path or self.audio_path
         try:
-            dur = probe_duration(path)
+            resolved = Path(candidate).resolve()
+            session = Path(self.audio_path).resolve()
+        except OSError as e:
+            return None, {"ok": False, "reason": f"invalid path: {e}"}
+        if resolved != session:
+            return None, {
+                "ok": False,
+                "reason": "path must be the session audio file",
+            }
+        return str(session), None
+
+    def t_inspect_audio(self, path: str | None = None) -> dict:
+        bound, err = self._bound_audio_path(path)
+        if err is not None:
+            return err
+        assert bound is not None
+        try:
+            dur = probe_duration(bound)
         except Exception as e:  # noqa: BLE001 — audited: wrapped in StepResult/BackendError
             return {"ok": False, "reason": f"cannot read audio: {e}"}
-        return {"ok": True, "duration": round(dur, 3), "exists": Path(path).exists()}
+        return {"ok": True, "duration": round(dur, 3), "exists": Path(bound).exists()}
 
     def t_transcribe(self, path: str | None = None) -> dict:
-        path = path or self.audio_path
+        bound, err = self._bound_audio_path(path)
+        if err is not None:
+            return err
+        assert bound is not None
+        path = bound
         try:
             tr = self.asr().transcribe(path)
         except BackendError as e:
@@ -193,11 +232,17 @@ class ToolSession:
             "chunks": {c: len(ch) for c, ch in self.chunks.items()},
         }
 
-    def t_translate_chunk(self, lang: str, chunk_index: int | None = None) -> dict:
-        if lang not in self.specs:
-            return {"ok": False, "reason": f"unknown language '{lang}'"}
+    def t_translate_chunk(
+        self, lang: str | None = None, chunk_index: int | None = None
+    ) -> dict:
         if self.transcript is None:
             return {"ok": False, "reason": "transcribe first"}
+        if lang is None:
+            lang = next((c for c in self.specs if not self._ready(c)), None)
+            if lang is None:
+                return {"ok": True, "already_done": True}
+        if lang not in self.specs:
+            return {"ok": False, "reason": f"unknown language '{lang}'"}
         chunks = self.chunks[lang]
         store = self.translated.setdefault(lang, {})
         if chunk_index is None:
@@ -217,21 +262,44 @@ class ToolSession:
             for src, per_lang in self.cfg.glossary().items()
         }
         glossary = {k: v for k, v in glossary.items() if v}
-        try:
-            out = self.translate().translate_batch(
-                [s.text for s in chunk],
-                target_lang=lang,
-                context_before=before,
-                context_after=after,
-                glossary=glossary,
-            )
-        except BackendError as e:
-            return {"ok": False, "reason": e.reason}
-        if len(out) != len(chunk):
-            return {"ok": False, "reason": f"backend returned {len(out)} for {len(chunk)}"}
-        for seg, t in zip(chunk, out):
+        model = self.cfg.llm.model
+        texts = [s.text for s in chunk]
+        keys = [make_translate_key(t, lang, glossary, model) for t in texts]
+        cached: list[str | None] = [self.t_cache.get_text(k) for k in keys]
+        missing_idx = [i for i, c in enumerate(cached) if c is None]
+        if missing_idx:
+            try:
+                out = self.translate().translate_batch(
+                    [texts[i] for i in missing_idx],
+                    target_lang=lang,
+                    context_before=before,
+                    context_after=after,
+                    glossary=glossary,
+                )
+            except BackendError as e:
+                return {"ok": False, "reason": e.reason}
+            if len(out) != len(missing_idx):
+                return {
+                    "ok": False,
+                    "reason": f"backend returned {len(out)} for {len(missing_idx)}",
+                }
+            for j, i in enumerate(missing_idx):
+                if not isinstance(out[j], str):
+                    return {"ok": False, "reason": f"translate returned non-text for segment {i}"}
+                self.t_cache.put_text(keys[i], out[j])
+                cached[i] = out[j]
+        translated = [c for c in cached if c is not None]
+        if len(translated) != len(chunk):
+            return {"ok": False, "reason": "cache/backend produced incomplete translations"}
+        for seg, t in zip(chunk, translated):
             store[seg.idx] = t
-        return {"ok": True, "segments": len(chunk), "sample": out[0][:80]}
+        sample = translated[0][:80] if translated else ""
+        return {
+            "ok": True,
+            "segments": len(chunk),
+            "sample": sample,
+            **self.t_cache.stats(),
+        }
 
     def _ready(self, lang: str) -> bool:
         """All segments translated for this language (per-lang store)."""
@@ -267,16 +335,32 @@ class ToolSession:
             text = normalize(self._seg_text(lang, seg.idx), spec.code)
             mp3_path = d / f"seg_{seg.idx:04d}.mp3"
             wav_path = d / f"seg_{seg.idx:04d}.wav"
+            key = make_tts_key(text, spec.voice, 1.0)
+            hit = self.a_cache.get_audio(key)
+            if hit is not None:
+                cached_wav, dur = hit
+                shutil.copyfile(cached_wav, wav_path)
+                durations.append(dur)
+                seg_wavs.append(str(wav_path))
+                continue
             try:
                 dur = self.tts().synthesize(text, spec.voice, 1.0, str(mp3_path))
                 to_wav(str(mp3_path), str(wav_path), self.cfg.sample_rate)
             except BackendError as e:
                 return {"ok": False, "reason": f"seg {seg.idx}: {e.reason}"}
+            except Exception as e:  # noqa: BLE001 — audited: wrapped in StepResult/BackendError
+                return {"ok": False, "reason": f"seg {seg.idx} decode failed: {e}"}
+            self.a_cache.put_audio(key, str(wav_path), dur)
             durations.append(dur)
             seg_wavs.append(str(wav_path))
         self.durations[lang] = durations
         self.seg_wavs[lang] = seg_wavs
-        return {"ok": True, "segments": len(durations), "total_speech": round(sum(durations), 1)}
+        return {
+            "ok": True,
+            "segments": len(durations),
+            "total_speech": round(sum(durations), 1),
+            **self.a_cache.stats(),
+        }
 
     def t_assemble(self, lang: str | None = None) -> dict:
         if self.transcript is None:
@@ -303,11 +387,18 @@ class ToolSession:
             )
             for p in placements:
                 if p.rate > 1.01:
-                    seg = self.transcript.segments[p.seg_idx]
                     text = normalize(self._seg_text(lang, p.seg_idx), spec.code)
                     mp3_path = d / f"seg_{p.seg_idx:04d}.mp3"
+                    key = make_tts_key(text, spec.voice, p.rate)
+                    hit = self.a_cache.get_audio(key)
+                    if hit is not None:
+                        cached_wav, dur = hit
+                        shutil.copyfile(cached_wav, seg_wavs[p.seg_idx])
+                        p.dur = round(dur / p.rate, 3)
+                        continue
                     dur = self.tts().synthesize(text, spec.voice, p.rate, str(mp3_path))
                     to_wav(str(mp3_path), seg_wavs[p.seg_idx], self.cfg.sample_rate)
+                    self.a_cache.put_audio(key, seg_wavs[p.seg_idx], dur)
                     p.dur = round(dur / p.rate, 3)
             wav_out = d / "full.wav"
             assemble_timeline(
@@ -385,8 +476,9 @@ def filter_arguments(tool_name: str, arguments: dict) -> dict:
     )
     if schema is None:
         return arguments  # unknown tool -> handler lookup will fail with reason
-    props: dict[str, dict] = schema["parameters"].get("properties", {})
-    required: set[str] = set(schema["parameters"].get("required", []))
+    params: dict[str, Any] = schema.get("parameters") or {}
+    props: dict[str, dict] = params.get("properties", {})
+    required: set[str] = set(params.get("required", []))
     clean: dict = {}
     for key, value in arguments.items():
         if key not in props:
