@@ -87,6 +87,65 @@ def _build_parser() -> argparse.ArgumentParser:
                          help="job state + artifacts root (default: .podtrans-jobs)")
     p_serve.set_defaults(func=cmd_serve)
 
+    p_rss = sub.add_parser(
+        "rss-watch",
+        help="poll a podcast RSS feed and run new episodes through the pipeline",
+    )
+    p_rss.add_argument("feed_url", help="source podcast RSS 2.0 URL (http/https)")
+    p_rss.add_argument("--langs", type=_parse_langs, default=["en"],
+                       help="target languages, comma-separated (default: en)")
+    p_rss.add_argument("--voices", type=_parse_voices, default={})
+    p_rss.add_argument("--config")
+    p_rss.add_argument("--asr-model")
+    p_rss.add_argument("--jobs-dir", default=".podtrans-jobs")
+    p_rss.add_argument("--once", action="store_true",
+                       help="poll once and exit (cron/CI)")
+    p_rss.add_argument("--poll-interval", type=float, default=300.0,
+                       help="seconds between polls in loop mode (default: 300)")
+    p_rss.set_defaults(func=cmd_rss_watch)
+
+    p_drafts = sub.add_parser("drafts", help="review and publish finished jobs")
+    d_sub = p_drafts.add_subparsers(dest="drafts_action")
+    d_list = d_sub.add_parser("list", help="list jobs and publish_state")
+    d_list.add_argument("--jobs-dir", default=".podtrans-jobs")
+    d_list.add_argument("--publish-state", default=None,
+                        choices=["draft", "approved", "published", "unpublished"])
+    d_list.set_defaults(func=cmd_drafts)
+    d_show = d_sub.add_parser("show", help="show one job draft")
+    d_show.add_argument("job_id")
+    d_show.add_argument("--jobs-dir", default=".podtrans-jobs")
+    d_show.set_defaults(func=cmd_drafts)
+    d_edit = d_sub.add_parser("edit", help="edit per-language draft metadata")
+    d_edit.add_argument("job_id")
+    d_edit.add_argument("--lang", required=True)
+    d_edit.add_argument("--title")
+    d_edit.add_argument("--description", help="alias for --show-notes")
+    d_edit.add_argument("--show-notes")
+    d_edit.add_argument("--jobs-dir", default=".podtrans-jobs")
+    d_edit.set_defaults(func=cmd_drafts)
+    d_approve = d_sub.add_parser("approve", help="mark a finished job approved")
+    d_approve.add_argument("job_id")
+    d_approve.add_argument("--jobs-dir", default=".podtrans-jobs")
+    d_approve.set_defaults(func=cmd_drafts)
+    d_publish = d_sub.add_parser("publish", help="publish a finished job to live RSS")
+    d_publish.add_argument("job_id")
+    d_publish.add_argument("--base-url", required=True)
+    d_publish.add_argument("--langs", type=_parse_langs, default=None)
+    d_publish.add_argument("--with-youtube-pack", action="store_true", default=True)
+    d_publish.add_argument("--no-youtube-pack", action="store_true")
+    d_publish.add_argument("--jobs-dir", default=".podtrans-jobs")
+    d_publish.set_defaults(func=cmd_drafts)
+    d_unpublish = d_sub.add_parser("unpublish", help="remove a job from live RSS")
+    d_unpublish.add_argument("job_id")
+    d_unpublish.add_argument("--jobs-dir", default=".podtrans-jobs")
+    d_unpublish.set_defaults(func=cmd_drafts)
+
+    p_yt = sub.add_parser("youtube-pack", help="build a YouTube delivery pack")
+    p_yt.add_argument("job_id")
+    p_yt.add_argument("--lang", required=True)
+    p_yt.add_argument("--jobs-dir", default=".podtrans-jobs")
+    p_yt.set_defaults(func=cmd_youtube_pack)
+
     p_pv = sub.add_parser(
         "piper-voice",
         help="download a piper voice (.onnx+.json) for tts_backend=piper",
@@ -346,6 +405,214 @@ def cmd_serve(args) -> int:
     print(f"podtrans API on http://{args.host}:{args.port} "
           f"(jobs: {args.jobs_dir})")
     run_server(cfg, host=args.host, port=args.port, jobs_root=args.jobs_dir)
+    return 0
+
+
+def _jobs_store(jobs_dir: str):
+    from podtrans.jobs import JobStore
+
+    return JobStore(jobs_dir)
+
+
+def _run_job_locally(job_id: str, store, cfg: Config, langs: list[str]) -> dict:
+    import copy
+
+    from podtrans.pipeline import Pipeline
+    from podtrans.publish import ensure_drafts
+
+    state = store.read(job_id) or {}
+    state["status"] = "running"
+    store.write(job_id, state)
+    audio_path = store.dir(job_id) / "input.bin"
+    try:
+        cfg2 = copy.deepcopy(cfg)
+        pres = Pipeline(cfg2, str(store.dir(job_id))).run(
+            str(audio_path), cfg2.with_langs(langs).langs
+        )
+        artifacts: dict[str, dict[str, str]] = {}
+        job_dir = store.dir(job_id)
+        for code, art in pres.artifacts.items():
+            artifacts[code] = {
+                kind: str(Path(getattr(art, kind)).relative_to(job_dir))
+                for kind in ("audio", "srt", "transcript")
+                if getattr(art, kind)
+            }
+        out = {
+            "status": "done" if pres.ok else "failed",
+            "reason": pres.reason if not pres.ok else None,
+            "artifacts": artifacts,
+        }
+    except Exception as e:  # noqa: BLE001 — audited: wrapped in StepResult/BackendError
+        out = {"status": "failed", "reason": f"{type(e).__name__}: {e}"}
+    state.update(out)
+    if state.get("status") == "done":
+        ensure_drafts(state, store.dir(job_id))
+    store.write(job_id, state)
+    return state
+
+
+def cmd_rss_watch(args) -> int:
+    import time
+
+    from podtrans.rss import RssError, is_http_url, poll_feed
+
+    if not is_http_url(args.feed_url):
+        print("error: feed URL must be http or https", file=sys.stderr)
+        return 1
+    try:
+        cfg = load_config(args.config, langs=None)
+        cfg.with_langs(args.langs, voices=args.voices)
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    if args.asr_model:
+        cfg.asr_model = args.asr_model
+    if args.poll_interval <= 0:
+        print("error: --poll-interval must be > 0", file=sys.stderr)
+        return 1
+    store = _jobs_store(args.jobs_dir)
+
+    def _once() -> int:
+        try:
+            result = poll_feed(args.feed_url, args.langs, store)
+        except RssError as e:
+            print(f"error: {e.reason}", file=sys.stderr)
+            return 2
+        print(
+            f"poll: created={len(result['created'])} "
+            f"skipped={result['skipped']} errors={len(result['errors'])}"
+        )
+        failed = 0
+        for job_id in result["created"]:
+            print(f"  job {job_id}: running")
+            state = _run_job_locally(job_id, store, cfg, args.langs)
+            mark = "ok" if state.get("status") == "done" else "FAIL"
+            print(f"  [{mark}] {job_id} {state.get('status')} {state.get('reason') or ''}")
+            if state.get("status") != "done":
+                failed += 1
+        for err in result["errors"]:
+            print(f"  [FAIL] {err.get('guid')}: {err.get('reason')}", file=sys.stderr)
+            failed += 1
+        return 2 if failed else 0
+
+    if args.once:
+        return _once()
+    while True:
+        code = _once()
+        if code == 1:
+            return code
+        time.sleep(args.poll_interval)
+
+
+def cmd_drafts(args) -> int:
+    from podtrans.distribute import publish_job, unpublish_and_refresh
+    from podtrans.publish import (
+        PublishError,
+        approve_job,
+        draft_summary,
+        ensure_drafts,
+        patch_drafts,
+        publish_state_of,
+    )
+
+    action = args.drafts_action
+    if not action:
+        print("error: drafts action required (list|show|edit|approve|publish|unpublish)",
+              file=sys.stderr)
+        return 1
+    store = _jobs_store(args.jobs_dir)
+    if action == "list":
+        for job_id in store.iter_ids():
+            state = store.read(job_id) or {}
+            if args.publish_state and publish_state_of(state) != args.publish_state:
+                continue
+            summary = draft_summary(job_id, state)
+            print(
+                f"{job_id}  status={summary['status']}  "
+                f"publish_state={summary['publish_state']}  "
+                f"{summary.get('source_name') or ''}"
+            )
+        return 0
+    job_id = args.job_id
+    state = store.read(job_id)
+    if state is None:
+        print(f"error: job not found: {job_id}", file=sys.stderr)
+        return 1
+    if state.get("status") == "done":
+        ensure_drafts(state, store.dir(job_id))
+        store.write(job_id, state)
+    if action == "show":
+        print(json.dumps(state, ensure_ascii=False, indent=2))
+        return 0
+    try:
+        if action == "edit":
+            body: dict = {"lang": args.lang}
+            if args.title:
+                body["title"] = args.title
+            notes = args.show_notes if args.show_notes is not None else args.description
+            if notes is not None:
+                body["show_notes"] = notes
+            patch_drafts(state, body)
+            store.write(job_id, state)
+            print(f"ok: updated draft {job_id} ({args.lang})")
+            return 0
+        if action == "approve":
+            approve_job(state)
+            store.write(job_id, state)
+            print(f"ok: {job_id} publish_state={state.get('publish_state')}")
+            return 0
+        if action == "publish":
+            build_yt = not bool(getattr(args, "no_youtube_pack", False))
+            state = publish_job(
+                store,
+                job_id,
+                langs=args.langs,
+                build_youtube=build_yt,
+                base_url=args.base_url,
+            )
+            print(
+                f"ok: {job_id} publish_state={state.get('publish_state')} "
+                f"published_at={state.get('published_at')}"
+            )
+            return 0
+        if action == "unpublish":
+            state = unpublish_and_refresh(store, job_id)
+            print(f"ok: {job_id} publish_state={state.get('publish_state')}")
+            return 0
+    except PublishError as e:
+        print(f"error: {e.reason}", file=sys.stderr)
+        return 1 if e.status_code < 500 else 2
+    print(f"error: unknown drafts action {action}", file=sys.stderr)
+    return 1
+
+
+def cmd_youtube_pack(args) -> int:
+    from podtrans.config import LANG_NAMES
+    from podtrans.publish import ensure_drafts
+    from podtrans.youtube import YoutubePackError, build_youtube_pack
+
+    if args.lang not in LANG_NAMES:
+        print(f"error: unsupported language '{args.lang}'", file=sys.stderr)
+        return 1
+    store = _jobs_store(args.jobs_dir)
+    state = store.read(args.job_id)
+    if state is None:
+        print(f"error: job not found: {args.job_id}", file=sys.stderr)
+        return 1
+    if state.get("status") != "done":
+        print("error: job is not done", file=sys.stderr)
+        return 1
+    ensure_drafts(state, store.dir(args.job_id))
+    try:
+        zip_path = build_youtube_pack(store.dir(args.job_id), args.lang, state)
+    except YoutubePackError as e:
+        print(f"error: {e.reason}", file=sys.stderr)
+        return 2
+    rel = str(zip_path.relative_to(store.dir(args.job_id)))
+    artifacts = state.setdefault("artifacts", {})
+    artifacts.setdefault(args.lang, {})["youtube_pack"] = rel
+    store.write(args.job_id, state)
+    print(f"ok: {zip_path}")
     return 0
 
 

@@ -8,6 +8,7 @@ podtrans is a layered pipeline. Upper layers depend on contracts, never on priva
 
 ```
 cli.py / server.py
+  ├─ rss.py / publish.py / feed.py / youtube.py   watch, draft gate, RSS, packs
   ├─ pipeline.py          deterministic path (no LLM)
   ├─ agent/loop.py        LLM tool loop; degrade to pipeline on failure
   │    tools.py           ToolSession + TOOL_SCHEMAS + filter_arguments
@@ -24,6 +25,8 @@ cli.py / server.py
 **Cache:** translation and TTS caches are shared across `--out` directories. Keys are SHA-256 hex; non-hex keys are rejected so a cache lookup cannot become a path traversal. Writes are atomic (`tmp` + replace).
 
 **HTTP jobs:** each job is a directory with `state.json`. Uploads are size-capped and must be non-empty. Interrupted `queued`/`running` jobs are re-queued on startup when `input.bin` is still present; otherwise they are marked `failed` with `interrupted by server restart`. Artifact paths are resolved and must stay inside the job directory.
+
+**RSS watch / publish gate:** `rss-watch` and `POST /rss/poll` parse RSS 2.0 with the stdlib, download http/https enclosures into new jobs, and persist seen `(feed_url, guid)` pairs in `rss_state.json`. Finished jobs default to `publish_state=draft` (orthogonal to `status`). Approve/publish require `status=done` (HTTP 409 otherwise). Live `feeds/feed.<lang>.xml` is rewritten atomically and includes only `published` jobs. Unpublish removes the episode from the feed and keeps artifacts. YouTube packs (`youtube/<lang>/` + zip) are built with ffmpeg; there is no YouTube OAuth upload.
 
 **Windowing:** `plan_windows` stops after the covering window so MP3 encoder padding cannot emit a 0-frame tail cut. `probe_duration` falls back to the WAV header when ffprobe prints `N/A`.
 

@@ -8,94 +8,26 @@ production uses the deterministic Pipeline. FastAPI is imported lazily: the
 core package never depends on it (install with `pip install podtrans[server]`).
 """
 import copy
-import json
-import re
 import shutil
-import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
 from pathlib import Path
 
 from podtrans.config import LANG_NAMES, Config
+from podtrans.jobs import JOB_ID_RE, JobStore, now_iso
 
-JOB_ID_RE = re.compile(r"^[a-f0-9]{12}$")
-ARTIFACT_KINDS = {"audio", "srt", "transcript"}
+ARTIFACT_KINDS = {"audio", "srt", "transcript", "youtube_pack"}
+PUBLISH_STATE_FILTERS = {"draft", "approved", "published", "unpublished"}
 QUEUE_SIZE = 2
 MAX_ACTIVE_JOBS = 32
 MAX_UPLOAD_BYTES = 500 * 1024 * 1024  # reject larger uploads before they hit disk
 MAX_GLOSSARY_TERMS = 1000
 MAX_TERM_LEN = 200
 MAX_GLOSS_LEN = 500
-MAX_SOURCE_NAME_LEN = 255
-_CREATE_ATTEMPTS = 8
-
-
-# -- job state on disk ------------------------------------------------------
-class JobStore:
-    """Per-job directories under a root; each holds state.json + artifacts."""
-
-    def __init__(self, root: str | Path):
-        self.root = Path(root)
-        self.root.mkdir(parents=True, exist_ok=True)
-
-    def create(self, source_name: str) -> str:
-        last_err: Exception | None = None
-        for _ in range(_CREATE_ATTEMPTS):
-            job_id = uuid.uuid4().hex[:12]
-            job_dir = self.root / job_id
-            try:
-                job_dir.mkdir(parents=False, exist_ok=False)
-            except FileExistsError as e:
-                last_err = e
-                continue
-            self.write(
-                job_id,
-                {
-                    "status": "queued",
-                    "source_name": source_name[:MAX_SOURCE_NAME_LEN],
-                    "created_at": _now_iso(),
-                    "reason": None,
-                    "artifacts": {},
-                    "langs": [],
-                },
-            )
-            return job_id
-        raise RuntimeError(f"could not allocate a unique job id: {last_err}")
-
-    def dir(self, job_id: str) -> Path:
-        return self.root / job_id
-
-    def write(self, job_id: str, state: dict) -> None:
-        path = self.dir(job_id) / "state.json"
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(
-            json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-        tmp.replace(path)
-
-    def read(self, job_id: str) -> dict | None:
-        path = self.dir(job_id) / "state.json"
-        if not path.exists():
-            return None
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return None
-        return data if isinstance(data, dict) else None
-
-    def iter_ids(self) -> list[str]:
-        if not self.root.exists():
-            return []
-        return [
-            child.name
-            for child in self.root.iterdir()
-            if child.is_dir() and JOB_ID_RE.match(child.name)
-        ]
 
 
 def _now_iso() -> str:
-    return datetime.now(UTC).isoformat(timespec="seconds")
+    return now_iso()
 
 
 # -- production runner ------------------------------------------------------
@@ -112,7 +44,7 @@ def run_job(audio_path: str, langs: list[str], job_dir: Path, cfg: Config) -> di
     for code, art in pres.artifacts.items():
         artifacts[code] = {
             kind: str(Path(getattr(art, kind)).relative_to(job_dir))
-            for kind in ARTIFACT_KINDS
+            for kind in ("audio", "srt", "transcript")
             if getattr(art, kind)
         }
     return {
@@ -124,10 +56,14 @@ def run_job(audio_path: str, langs: list[str], job_dir: Path, cfg: Config) -> di
 
 
 # -- app factory ------------------------------------------------------------
-def make_app(runner, jobs_root: str | Path, cfg: Config):
-    """Build the FastAPI app. `runner(audio_path, langs, job_dir, cfg) -> dict`."""
-    from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-    from fastapi.responses import FileResponse, JSONResponse
+def make_app(runner, jobs_root: str | Path, cfg: Config, fetch=None):
+    """Build the FastAPI app. `runner(audio_path, langs, job_dir, cfg) -> dict`.
+
+    `fetch(url, max_bytes) -> bytes` is injectable so RSS polls stay offline
+    in tests; production uses `podtrans.rss.fetch_bytes`.
+    """
+    from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+    from fastapi.responses import FileResponse, JSONResponse, Response
 
     store = JobStore(jobs_root)
     executor = ThreadPoolExecutor(max_workers=QUEUE_SIZE)
@@ -144,6 +80,10 @@ def make_app(runner, jobs_root: str | Path, cfg: Config):
         if not isinstance(out, dict):
             out = {"status": "failed", "reason": "runner returned a non-dict result"}
         state.update(out)
+        if state.get("status") == "done":
+            from podtrans.publish import ensure_drafts
+
+            ensure_drafts(state, store.dir(job_id))
         store.write(job_id, state)
         try:
             Path(audio_path).unlink(missing_ok=True)
@@ -275,14 +215,37 @@ def make_app(runner, jobs_root: str | Path, cfg: Config):
             {"job_id": job_id, "status": "queued"}, status_code=202
         )
 
-    @app.get("/jobs/{job_id}")
-    async def job_status(job_id: str):
+    def _require_job(job_id: str) -> dict:
         if not JOB_ID_RE.match(job_id):
             raise HTTPException(404, "job not found")
         state = store.read(job_id)
         if state is None:
             raise HTTPException(404, "job not found")
         return state
+
+    def _publish_error(exc) -> None:
+        raise HTTPException(exc.status_code, exc.reason)
+
+    @app.get("/jobs")
+    async def list_jobs(publish_state: str | None = Query(default=None)):
+        if publish_state is not None and publish_state not in PUBLISH_STATE_FILTERS:
+            raise HTTPException(422, "publish_state must be draft|approved|published|unpublished")
+        from podtrans.publish import draft_summary, publish_state_of
+
+        items = []
+        for job_id in store.iter_ids():
+            state = store.read(job_id)
+            if not state:
+                continue
+            if publish_state is not None and publish_state_of(state) != publish_state:
+                continue
+            items.append(draft_summary(job_id, state))
+        items.sort(key=lambda item: item.get("job_id") or "")
+        return {"jobs": items}
+
+    @app.get("/jobs/{job_id}")
+    async def job_status(job_id: str):
+        return _require_job(job_id)
 
     @app.get("/jobs/{job_id}/artifacts/{lang}/{kind}")
     async def job_artifact(job_id: str, lang: str, kind: str):
@@ -300,7 +263,170 @@ def make_app(runner, jobs_root: str | Path, cfg: Config):
         path = (store.dir(job_id) / rel).resolve()
         if not path.is_relative_to(job_dir) or not path.is_file():
             raise HTTPException(404, "artifact not found")
-        return FileResponse(str(path), filename=path.name)
+        media = "application/zip" if kind == "youtube_pack" else None
+        return FileResponse(str(path), filename=path.name, media_type=media)
+
+    @app.get("/jobs/{job_id}/draft")
+    async def get_draft(job_id: str):
+        state = _require_job(job_id)
+        from podtrans.publish import draft_summary, ensure_drafts, publish_state_of
+
+        if state.get("status") == "done":
+            ensure_drafts(state, store.dir(job_id))
+        return {
+            "job_id": job_id,
+            "status": state.get("status"),
+            "publish_state": publish_state_of(state),
+            "drafts": state.get("drafts") or {},
+            "source": state.get("source"),
+            "summary": draft_summary(job_id, state),
+        }
+
+    @app.patch("/jobs/{job_id}/draft")
+    async def patch_draft(job_id: str, body: dict):
+        state = _require_job(job_id)
+        from podtrans.publish import PublishError, ensure_drafts, patch_drafts
+
+        if state.get("status") == "done":
+            ensure_drafts(state, store.dir(job_id))
+        try:
+            patch_drafts(state, body)
+        except PublishError as e:
+            _publish_error(e)
+        store.write(job_id, state)
+        return {
+            "job_id": job_id,
+            "publish_state": state.get("publish_state"),
+            "drafts": state.get("drafts") or {},
+        }
+
+    @app.post("/jobs/{job_id}/approve")
+    async def approve(job_id: str):
+        state = _require_job(job_id)
+        from podtrans.publish import PublishError, approve_job, ensure_drafts
+
+        if state.get("status") == "done":
+            ensure_drafts(state, store.dir(job_id))
+        try:
+            approve_job(state)
+        except PublishError as e:
+            _publish_error(e)
+        store.write(job_id, state)
+        return {
+            "job_id": job_id,
+            "status": state.get("status"),
+            "publish_state": state.get("publish_state"),
+            "approved_at": state.get("approved_at"),
+        }
+
+    @app.post("/jobs/{job_id}/publish")
+    async def publish(job_id: str, request: Request):
+        _require_job(job_id)
+        from podtrans.distribute import publish_job
+        from podtrans.publish import PublishError
+
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001 — empty/invalid body means defaults
+            body = {}
+        if body is None:
+            body = {}
+        if not isinstance(body, dict):
+            raise HTTPException(422, "body must be a JSON object")
+        langs = body.get("langs")
+        if langs is not None and not isinstance(langs, list):
+            raise HTTPException(422, "langs must be a list")
+        build_youtube = bool(body.get("build_youtube", True))
+        base_url = str(body.get("base_url") or str(request.base_url).rstrip("/"))
+        try:
+            state = publish_job(
+                store,
+                job_id,
+                langs=[str(c) for c in langs] if langs else None,
+                build_youtube=build_youtube,
+                base_url=base_url,
+            )
+        except PublishError as e:
+            _publish_error(e)
+        return {
+            "job_id": job_id,
+            "status": state.get("status"),
+            "publish_state": state.get("publish_state"),
+            "approved_at": state.get("approved_at"),
+            "published_at": state.get("published_at"),
+        }
+
+    @app.post("/jobs/{job_id}/unpublish")
+    async def unpublish(job_id: str, request: Request):
+        _require_job(job_id)
+        from podtrans.distribute import unpublish_and_refresh
+        from podtrans.publish import PublishError
+
+        try:
+            state = unpublish_and_refresh(
+                store, job_id, base_url=str(request.base_url).rstrip("/")
+            )
+        except PublishError as e:
+            _publish_error(e)
+        return {
+            "job_id": job_id,
+            "status": state.get("status"),
+            "publish_state": state.get("publish_state"),
+        }
+
+    @app.post("/rss/poll")
+    async def rss_poll(body: dict):
+        from podtrans.rss import RssError, is_http_url, poll_feed
+
+        if not isinstance(body, dict):
+            raise HTTPException(422, "body must be a JSON object")
+        feed_url = str(body.get("feed_url") or "").strip()
+        if not is_http_url(feed_url):
+            raise HTTPException(422, "feed_url must be http or https")
+        raw_langs = body.get("langs") or ["en"]
+        if isinstance(raw_langs, str):
+            codes = [c.strip() for c in raw_langs.split(",") if c.strip()]
+        elif isinstance(raw_langs, list):
+            codes = [str(c).strip() for c in raw_langs if str(c).strip()]
+        else:
+            raise HTTPException(422, "langs must be a list or comma-separated string")
+        if not codes:
+            raise HTTPException(400, "langs: at least one language code required")
+        bad = [c for c in codes if c not in allowed_langs]
+        if bad:
+            raise HTTPException(422, f"unsupported language(s): {', '.join(bad)}")
+        if _active_jobs() >= MAX_ACTIVE_JOBS:
+            raise HTTPException(429, f"too many active jobs (max {MAX_ACTIVE_JOBS})")
+        try:
+            result = poll_feed(feed_url, codes, store, fetch=fetch)
+        except RssError as e:
+            raise HTTPException(422, e.reason) from e
+        job_cfg = copy.deepcopy(cfg)
+        for job_id in result["created"]:
+            audio_path = store.dir(job_id) / "input.bin"
+            _submit(str(audio_path), codes, job_id, job_cfg)
+        return result
+
+    @app.get("/feeds/{lang}.xml")
+    async def serve_feed(lang: str, request: Request):
+        if lang not in allowed_langs:
+            raise HTTPException(404, "feed not found")
+        from podtrans.feed import feed_path, render_feed, write_feed_atomic
+
+        path = feed_path(store.root, lang)
+        if not path.is_file():
+            xml_text = render_feed(
+                lang, store.root, store, str(request.base_url).rstrip("/")
+            )
+            write_feed_atomic(path, xml_text)
+        resolved = path.resolve()
+        feeds_root = (store.root / "feeds").resolve()
+        if not resolved.is_relative_to(feeds_root) or not resolved.is_file():
+            raise HTTPException(404, "feed not found")
+        return Response(
+            content=resolved.read_text(encoding="utf-8"),
+            media_type="application/rss+xml",
+        )
 
     @app.get("/glossary")
     async def get_glossary():
