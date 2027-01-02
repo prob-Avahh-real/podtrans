@@ -1,4 +1,5 @@
 .venv/
+.podtrans-jobs/
 __pycache__/
 *.egg-info/
 .pytest_cache/

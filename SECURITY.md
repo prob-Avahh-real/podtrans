@@ -31,6 +31,11 @@ Hardened surfaces (audit pass, 2026-12):
   must be in the supported language allowlist. Glossary writes are atomic.
 - Artifact downloads resolve the path and require it to stay inside the job
   directory (blocks `../` escape via a tampered state file).
+- RSS watch accepts only `http`/`https` feed, enclosure, and cover URLs.
+  Downloads are size-capped. Job ids, languages, artifact kinds (including
+  `youtube_pack`), and feed languages stay allowlisted; traversal returns 404.
+- Live RSS feeds include only `publish_state=published` episodes. Draft edits
+  after publish return 409.
 - Per-job configs are deep-copied — concurrent jobs cannot race on shared
   window settings.
 - Interrupted jobs recover on startup when the upload is still on disk;

@@ -263,3 +263,62 @@ def test_http_jobs_lifecycle_and_path_traversal(tmp_path, monkeypatch):
     leak = client.get(f"/jobs/{poisoned}/artifacts/en/audio")
     assert leak.status_code == 404
     assert b"do not serve" not in leak.content
+
+
+def test_rss_publish_gate_and_youtube_pack(tmp_path, monkeypatch):
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from podtrans.server import make_app, run_job
+
+    install_fakes(monkeypatch)
+    audio = make_silence_mp3(str(tmp_path / "in.mp3"), 4.0)
+    audio_bytes = Path(audio).read_bytes()
+    feed_xml = (Path(__file__).parent / "fixtures" / "sample_feed.xml").read_bytes()
+
+    def fetch(url, max_bytes):
+        if url.endswith("feed.xml"):
+            return feed_xml
+        if url.endswith(".mp3"):
+            return audio_bytes
+        return b""
+
+    cfg = _cfg(tmp_path)
+    jobs_root = tmp_path / "jobs"
+    client = TestClient(make_app(run_job, jobs_root, cfg, fetch=fetch))
+    first = client.post(
+        "/rss/poll",
+        json={"feed_url": "https://example.com/feed.xml", "langs": ["en"]},
+    )
+    assert first.status_code == 200
+    created = first.json()["created"]
+    assert created
+    job_id = created[0]
+    state = _wait_done(client, job_id)
+    assert state["status"] == "done", state
+    assert state["publish_state"] == "draft"
+    feed = client.get("/feeds/en.xml")
+    assert feed.status_code == 200
+    assert state["source"]["episode_title"] not in feed.text or "<item>" not in feed.text
+    client.patch(
+        f"/jobs/{job_id}/draft",
+        json={"en": {"title": "E2E Title", "show_notes": "E2E notes"}},
+    )
+    pub = client.post(
+        f"/jobs/{job_id}/publish",
+        json={"langs": ["en"], "build_youtube": True, "base_url": "http://testserver"},
+    )
+    assert pub.status_code == 200, pub.text
+    feed = client.get("/feeds/en.xml")
+    assert "E2E Title" in feed.text
+    assert "E2E notes" in feed.text
+    pack = client.get(f"/jobs/{job_id}/artifacts/en/youtube_pack")
+    assert pack.status_code == 200
+    second = client.post(
+        "/rss/poll",
+        json={"feed_url": "https://example.com/feed.xml", "langs": ["en"]},
+    )
+    assert second.json()["created"] == []
+    client.post(f"/jobs/{job_id}/unpublish")
+    feed = client.get("/feeds/en.xml")
+    assert "E2E Title" not in feed.text

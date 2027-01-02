@@ -129,6 +129,14 @@ Inputs longer than `window_auto_min_sec` (default 1200s) are processed in overla
 | GET | `/jobs/{id}` | `queued/running/done/failed`; state survives restart |
 | GET | `/jobs/{id}/artifacts/{lang}/{kind}` | `kind` ∈ `audio` / `srt` / `transcript` |
 | GET / PUT | `/glossary` | read / upsert `{term: {lang: text}}` |
+| GET | `/jobs` | list jobs; optional `?publish_state=draft\|approved\|published\|unpublished` |
+| POST | `/rss/poll` | JSON `{feed_url, langs}` — idempotent RSS ingest |
+| PATCH | `/jobs/{id}/draft` | edit per-language `title` / `show_notes` / `chapters`; 409 if published |
+| POST | `/jobs/{id}/approve` | `draft` → `approved`; 409 if `status != done` |
+| POST | `/jobs/{id}/publish` | optional `{langs, build_youtube, base_url}`; writes live RSS |
+| POST | `/jobs/{id}/unpublish` | remove from live RSS; keep local artifacts |
+| GET | `/feeds/{lang}.xml` | published-only RSS 2.0 + iTunes (`application/rss+xml`) |
+| GET | `/jobs/{id}/artifacts/{lang}/youtube_pack` | YouTube delivery zip |
 
 Job ids, languages, and artifact kinds are allowlisted. Path traversal returns 404. Bind address defaults to `127.0.0.1` and there is no auth — see SECURITY.md.
 
@@ -137,6 +145,22 @@ curl -X POST http://127.0.0.1:8100/jobs -F "file=@in.mp3" -F "langs=en"
 curl http://127.0.0.1:8100/jobs/<job_id>
 curl -o en.mp3 http://127.0.0.1:8100/jobs/<job_id>/artifacts/en/audio
 ```
+
+### RSS watch, draft review, publish
+
+Finished jobs stay `publish_state=draft` and never appear in live feeds until an explicit publish. `status` (`queued/running/done/failed`) is unchanged.
+
+```bash
+.venv/bin/python -m podtrans rss-watch https://example.com/feed.xml --langs en,es --once
+.venv/bin/python -m podtrans drafts list
+.venv/bin/python -m podtrans drafts show <job_id>
+.venv/bin/python -m podtrans drafts edit <job_id> --lang en --title "..." --show-notes "..."
+.venv/bin/python -m podtrans drafts approve <job_id>
+.venv/bin/python -m podtrans drafts publish <job_id> --base-url https://cdn.example
+.venv/bin/python -m podtrans youtube-pack <job_id> --lang en
+```
+
+`--once` polls a single time (cron/CI). Omit it to loop with `--poll-interval`. Seen episodes persist in `jobs_root/rss_state.json` keyed by `(feed_url, guid)`. Live `feeds/feed.<lang>.xml` contains only `publish_state=published` items. YouTube packs are local files (`youtube/<lang>/` + `youtube-pack.zip`); OAuth upload is out of scope.
 
 Output layout (one directory per language):
 
